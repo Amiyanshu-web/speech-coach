@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { createClaudeClient } from "../clients/claude";
 import { createGeminiClient } from "../clients/gemini";
+import { createSlackClient, isWebhookUrl } from "../clients/slack";
 import { loadEnv } from "../config/env";
 import { resolvePaths } from "../config/paths";
 import { openCoachDb } from "../db/coach";
@@ -9,6 +10,7 @@ import { runMorning } from "../jobs/morning";
 import { recordFailedStart } from "../jobs/runs";
 import { createLogger } from "../log";
 import { notify } from "../notify";
+import { portFromEnv } from "../web/server";
 
 const sendNotice = (title: string, message: string): void => {
   notify({ title, message });
@@ -32,6 +34,12 @@ const main = async (): Promise<number> => {
       if (failure.notify) sendNotice("Speech Coach", "Morning words failed: check the env file.");
       return 1;
     }
+    const webhookUrl = env.value.slackWebhookUrl;
+    if (webhookUrl !== undefined && !isWebhookUrl(webhookUrl)) {
+      log.warn("SLACK_WEBHOOK_URL ignored: it must start with https://hooks.slack.com/");
+    }
+    const slack =
+      webhookUrl !== undefined && isWebhookUrl(webhookUrl) ? createSlackClient({ webhookUrl, log }) : undefined;
     const claudeModel = getClaudeModel(coach);
     const geminiModels = getGeminiModels(coach);
     const result = await runMorning({
@@ -46,6 +54,8 @@ const main = async (): Promise<number> => {
       notify: sendNotice,
       claudeModel,
       geminiModels,
+      slack,
+      siteUrl: `http://127.0.0.1:${portFromEnv(process.env.SPEECH_COACH_PORT)}`,
     });
     log.info("morning run finished", { status: result.status });
     return result.status === "failed" ? 1 : 0;

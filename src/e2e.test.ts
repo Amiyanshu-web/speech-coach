@@ -85,6 +85,7 @@ const words = () => ({
     meaning: `meaning of ${w}`,
     example: `an example with ${w}`,
     from_sentence: `a sentence for ${w}`,
+    say: `a better sentence for ${w}`,
   })),
 });
 const LESSON = { items: [{ kind: "grammar", pattern: "comparative", said: "more fast", better: "faster", practice: "Say faster." }] };

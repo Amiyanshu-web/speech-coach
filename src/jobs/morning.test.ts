@@ -4,10 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { WORDS_MAX_TOKENS } from "../clients/claude";
+import type { SlackApi, SlackMessage } from "../clients/slack";
 import { openCoachDb } from "../db/coach";
 import { setSkipList } from "../db/settings";
 import { createLogger } from "../log";
-import { ok } from "../result";
+import { err, ok, type Result } from "../result";
 import { createFakeClaude } from "../testing/fake-claude";
 import { createFakeGemini } from "../testing/fake-gemini";
 import { createWisprFixture } from "../testing/wispr-fixture";
@@ -59,6 +60,7 @@ const entry = (word: string) => ({
   meaning: `meaning of ${word}`,
   example: `example with ${word}`,
   from_sentence: `sentence about ${word}`,
+  say: `better sentence with ${word}`,
 });
 const reply = (...words: string[]) => ({ words: words.map(entry) });
 const FIVE = ["alpha", "beta", "gamma", "delta", "epsilon"];
@@ -71,7 +73,21 @@ const wordsOn = (day: string) =>
 const runRows = () =>
   coach.query("SELECT status FROM runs WHERE kind = 'morning' ORDER BY id").all() as { status: string }[];
 
-const setup = (handler: () => unknown = () => reply(...FIVE)) => {
+const fakeSlack = (answer: Result<void> = ok(undefined)) => {
+  const posts: SlackMessage[] = [];
+  const slack: SlackApi = {
+    post: async (message) => {
+      posts.push(message);
+      return answer;
+    },
+  };
+  return { slack, posts };
+};
+
+const lastDetail = () =>
+  JSON.parse((coach.query("SELECT detail FROM runs WHERE kind = 'morning' ORDER BY id DESC").get() as { detail: string }).detail);
+
+const setup = (handler: () => unknown = () => reply(...FIVE), slack?: SlackApi) => {
   const claude = createFakeClaude({ handler, modelIds: [CLAUDE] });
   const gemini = createFakeGemini({ handler: () => ok([]), modelIds: GEMINI });
   const lines: string[] = [];
@@ -96,6 +112,8 @@ const setup = (handler: () => unknown = () => reply(...FIVE)) => {
       claudeModel: CLAUDE,
       geminiModels: GEMINI,
       compileOptions: () => ["ENABLE_FTS5"],
+      slack,
+      siteUrl: "http://127.0.0.1:4777",
     });
   return { claude, notices, lockPath, lines, run };
 };
@@ -109,7 +127,7 @@ describe("WORDS_SCHEMA", () => {
     expect(schema.additionalProperties).toBe(false);
     expect(schema.properties.words.items.additionalProperties).toBe(false);
     expect(schema.properties.words.items.required.sort()).toEqual(
-      ["example", "from_sentence", "meaning", "word"],
+      ["example", "from_sentence", "meaning", "say", "word"],
     );
   });
 });
@@ -280,6 +298,68 @@ describe("runMorning", () => {
     const output = lines.join("\n");
     expect(output).toContain("api");
     expect(output).not.toContain("secret dictation words");
+  });
+
+  test("saves the say line Claude wrote for each word", async () => {
+    addDictation(TODAY, "some text");
+    const { run } = setup();
+    await run();
+    const row = coach.query("SELECT say FROM daily_words WHERE day = ? AND word = 'alpha'").get(TODAY) as { say: string };
+    expect(row.say).toBe("better sentence with alpha");
+  });
+
+  test("with Slack: posts one message holding today's words after they are saved, and records sent", async () => {
+    addDictation(TODAY, "some text");
+    const { slack, posts } = fakeSlack();
+    const { run } = setup(undefined, slack);
+    const result = await run();
+    expect(result.status).toBe("ok");
+    expect(posts).toHaveLength(1);
+    const body = JSON.stringify(posts[0]);
+    for (const w of FIVE) expect(body).toContain(`*${w}*: meaning of ${w}`);
+    expect(body).toContain("http://127.0.0.1:4777/");
+    expect(lastDetail()).toEqual({ words: 5, slack: "sent" });
+  });
+
+  test("a Slack failure keeps the run ok and the words saved, logs a warning and records failed", async () => {
+    addDictation(TODAY, "some text");
+    const { slack } = fakeSlack(err("slack replied 404: no_service"));
+    const { run, lines } = setup(undefined, slack);
+    const result = await run();
+    expect(result.status).toBe("ok");
+    expect(wordsOn(TODAY)).toEqual([...FIVE].sort());
+    expect(lastDetail()).toEqual({ words: 5, slack: "failed" });
+    expect(lines.some((l) => l.includes("slack digest not sent") && l.includes("no_service"))).toBe(true);
+  });
+
+  test("without Slack: no post and the run records slack off", async () => {
+    addDictation(TODAY, "some text");
+    const { run } = setup();
+    await run();
+    expect(lastDetail()).toEqual({ words: 5, slack: "off" });
+  });
+
+  test("an error while building the Slack message keeps the run ok and records failed", async () => {
+    addDictation(TODAY, "some text");
+    const slack: SlackApi = {
+      post: async () => {
+        throw new Error("boom");
+      },
+    };
+    const { run, notices } = setup(undefined, slack);
+    expect((await run()).status).toBe("ok");
+    expect(lastDetail()).toEqual({ words: 5, slack: "failed" });
+    expect(notices.map((n) => n.message)).toEqual(["5 new words: alpha, beta, gamma, delta, epsilon"]);
+  });
+
+  test("a Claude error sends no Slack message", async () => {
+    addDictation(TODAY, "some text");
+    const { slack, posts } = fakeSlack();
+    const { run } = setup(() => {
+      throw new Error("boom");
+    }, slack);
+    await run();
+    expect(posts).toHaveLength(0);
   });
 
   test("releases the lock after a successful run", async () => {

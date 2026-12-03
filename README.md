@@ -19,7 +19,8 @@ Every day, two jobs run in the background:
    3. It sends the recordings to Gemini, which gives notes on pronunciation.
    4. It saves the mistakes and writes a short lesson for each day.
 2. **At 09:00, the morning job runs.** It asks Claude for 5 new words that fit your technical
-   level and your recent mistakes, then shows a Mac notification.
+   level and your recent mistakes, then shows a Mac notification. If you set up Slack, it also
+   sends you one Slack message with yesterday's top 3 fixes, the 5 words, and links to the website.
 
 A third background process keeps the website running at <http://127.0.0.1:4777>. It has five tabs:
 
@@ -109,6 +110,24 @@ GEMINI_API_KEY=your-gemini-key
 
 Do not paste keys into the terminal or into any file inside the repo.
 
+### Get the morning message on Slack (optional)
+
+1. Open <https://api.slack.com/apps>. Pick an app you own, or click **Create New App → From
+   scratch** and name it "Speech Coach".
+2. Open **Incoming Webhooks** and switch it on.
+3. Click **Add New Webhook**, choose your own name (your DM with yourself) and click **Allow**.
+4. Copy the URL that starts with `https://hooks.slack.com/services/`. Treat it like a password.
+5. Add one line to `~/.config/speech-coach/env`:
+
+   ```sh
+   SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+   ```
+
+The next morning job sends the message. If Slack is down, the job tries 3 times and then gives up;
+the words are still saved, and Settings shows the run with `"slack": "failed"`. The message quotes
+your dictation, so the Slack workspace you pick stores those sentences. The links open only on the
+Mac that runs Speech Coach.
+
 ### Check that it works
 
 ```sh
@@ -151,7 +170,7 @@ To delete your coaching history as well, remove `~/.local/share/speech-coach/`.
 
 | What | Where |
 |---|---|
-| API keys | `~/.config/speech-coach/env` |
+| API keys and the optional Slack webhook URL | `~/.config/speech-coach/env` |
 | Your coaching data (dictation text, mistakes, lessons, words, settings, run history) | `~/.local/share/speech-coach/coach.sqlite` |
 | Logs | `~/Library/Logs/speech-coach/` |
 | Recordings | Not stored by Speech Coach. The website plays them straight from Wispr's database. |
@@ -166,9 +185,9 @@ speech-coach/
 ├── LICENSE             MIT
 └── src/
     ├── cli/            entry points that launchd starts. They only connect the real parts.
-    ├── jobs/           one night run and one morning run, plus the lock and the run history
+    ├── jobs/           one night run and one morning run, the Slack message, the lock and the run history
     ├── pipeline/       the night steps: import, text analysis, audio analysis, lesson
-    ├── clients/        the only code that calls Claude and Gemini
+    ├── clients/        the only code that calls Claude, Gemini and Slack
     ├── wispr/          the only code that opens Wispr's database, read-only
     ├── db/             Speech Coach's own database and settings
     ├── domain/         small pure rules: time zones, status values

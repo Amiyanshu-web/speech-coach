@@ -368,6 +368,15 @@ describe("todayPage layout", () => {
     expect(html).toContain('<li class="mark"><p class="line"><span class="fix"><del class="said" style="--i:0">a</del> <ins class="better">b</ins></span></p><p class="note"><span class="kind vh">constructor</span></p>');
   });
 
+  test("shows the Say line under You said when the word has one, and no Say line when it is empty", async () => {
+    addWords(TODAY);
+    db.run("UPDATE daily_words SET say = 'better with alpha' WHERE word = 'alpha'");
+    const { html } = await get();
+    expect(html).toContain('<p class="you-said">You said: <em>sentence with alpha</em></p><p class="you-said">Say: better with alpha</p>');
+    expect(html).not.toContain("Say: </p>");
+    expect((html.match(/Say: /g) ?? []).length).toBe(1);
+  });
+
   test("puts You said and the person's sentence on their own grey line", async () => {
     addWords(TODAY);
     const { html } = await get();

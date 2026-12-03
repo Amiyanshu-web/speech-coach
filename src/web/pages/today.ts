@@ -34,7 +34,7 @@ const heardBlock = (i: IssueRow, now: Date): string => {
   if (!raw && !player) return "";
   return `<details class="heard"><summary>What Wispr heard</summary>${raw}${player}</details>`;
 };
-type WordRow = { word: string; meaning: string; example: string; from_sentence: string };
+type WordRow = { word: string; meaning: string; example: string; from_sentence: string; say: string };
 
 const isRealDay = (s: string): boolean =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) && addDays(s, 0) === s;
@@ -158,7 +158,7 @@ export const todayPage: Handler = (req, ctx) => {
 
   const lessonRow = ctx.db.query("SELECT json FROM lessons WHERE day = ?").get(day) as { json: string } | null;
   const words = ctx.db
-    .query("SELECT word, meaning, example, from_sentence FROM daily_words WHERE day = ? ORDER BY word")
+    .query("SELECT word, meaning, example, from_sentence, say FROM daily_words WHERE day = ? ORDER BY word")
     .all(day) as WordRow[];
   const issues = ctx.db
     .query(`SELECT i.kind, i.said, i.better, i.reason, i.dictation_id, d.ts, d.asr_text, d.audio_status, d.text_status
@@ -192,7 +192,7 @@ export const todayPage: Handler = (req, ctx) => {
     ? `<section class="words"><h2>Words for today</h2><ul class="plain entries">${words
         .map(
           (w) =>
-            `<li class="entry"><p class="hw"><span class="caret" aria-hidden="true"></span><strong class="word">${escapeHtml(w.word)}</strong></p><p class="meaning">${escapeHtml(w.meaning)}</p><p class="example">${escapeHtml(w.example)}</p><p class="you-said">You said: <em>${escapeHtml(w.from_sentence)}</em></p></li>`,
+            `<li class="entry"><p class="hw"><span class="caret" aria-hidden="true"></span><strong class="word">${escapeHtml(w.word)}</strong></p><p class="meaning">${escapeHtml(w.meaning)}</p><p class="example">${escapeHtml(w.example)}</p><p class="you-said">You said: <em>${escapeHtml(w.from_sentence)}</em></p>${w.say.trim() ? `<p class="you-said">Say: ${escapeHtml(w.say)}</p>` : ""}</li>`,
         )
         .join("")}</ul></section>`
     : "";

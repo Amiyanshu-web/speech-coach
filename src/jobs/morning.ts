@@ -1,18 +1,20 @@
 import type { Database } from "bun:sqlite";
 import { type ClaudeApi, type JsonSchema, WORDS_MAX_TOKENS } from "../clients/claude";
 import type { GeminiApi } from "../clients/gemini";
+import type { SlackApi } from "../clients/slack";
 import { getSkipList } from "../db/settings";
 import { type OffsetOf, addDays, todayLocal } from "../domain/time";
 import type { Logger } from "../log";
 import { applySkipList } from "../pipeline/import";
+import { buildDigest } from "./digest";
 import { acquireLock } from "./lock";
 import { type RunStatus, SCHEDULED_HOURS, finishRun, isFirstFailureOfStreak, shouldRun, startRun } from "./runs";
 import { runStartupChecks } from "./startup-checks";
 
 const WORD_COUNT = 5;
-const FIELDS = ["word", "meaning", "example", "from_sentence"] as const;
+const FIELDS = ["word", "meaning", "example", "from_sentence", "say"] as const;
 
-type Word = { word: string; meaning: string; example: string; from_sentence: string };
+type Word = { word: string; meaning: string; example: string; from_sentence: string; say: string };
 type WordsReply = { words: Word[] };
 
 export const WORDS_SCHEMA: JsonSchema = {
@@ -41,7 +43,7 @@ const isWordsReply = (x: unknown): x is WordsReply => {
 
 const SYSTEM = `You are a vocabulary coach for a software professional who dictates most of their writing.
 From the dictation texts and the list of words already suggested, pick ${WORD_COUNT} new English words that fit the owner's work topics and level.
-For each word give: "meaning" (plain English), "example" (a sentence in the owner's work context) and "from_sentence" (a real sentence from the owner's dictations that the word would improve).
+For each word give: "meaning" (plain English), "example" (a sentence in the owner's work context) and "from_sentence" (a real sentence from the owner's dictations that the word would improve) and "say" (that same sentence rewritten to use the word, short, in the owner's voice).
 Never repeat a word from the past list. Never pick a word the owner already uses correctly in the texts.`;
 
 export type MorningDeps = {
@@ -58,6 +60,8 @@ export type MorningDeps = {
   claudeModel: string;
   geminiModels: string[];
   compileOptions?: () => string[];
+  slack?: SlackApi;
+  siteUrl?: string;
 };
 
 export type MorningResult = { status: RunStatus | "skipped"; detail: Record<string, unknown> };
@@ -73,6 +77,20 @@ const pickWords = (reply: WordsReply, past: Set<string>): Word[] => {
     if (out.length === WORD_COUNT) break;
   }
   return out;
+};
+
+// A Slack failure is logged and recorded, but never fails the run: the words are already saved.
+const sendDigest = async (deps: MorningDeps, today: string): Promise<"off" | "sent" | "failed"> => {
+  if (!deps.slack) return "off";
+  try {
+    const message = buildDigest({ coach: deps.coach, today, siteUrl: deps.siteUrl ?? "http://127.0.0.1:4777" });
+    const sent = await deps.slack.post(message);
+    if (sent.ok) return "sent";
+    deps.log.warn("slack digest not sent", { error: sent.error });
+  } catch (e) {
+    deps.log.warn("slack digest not sent", { error: e instanceof Error ? e.name : "unknown error" });
+  }
+  return "failed";
 };
 
 export const runMorning = async (deps: MorningDeps): Promise<MorningResult> => {
@@ -146,13 +164,13 @@ export const runMorning = async (deps: MorningDeps): Promise<MorningResult> => {
     if (words.length === 0) return fail("claude returned no new valid words");
 
     const insert = coach.prepare(
-      "INSERT OR REPLACE INTO daily_words (day, word, meaning, example, from_sentence) VALUES (?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO daily_words (day, word, meaning, example, from_sentence, say) VALUES (?, ?, ?, ?, ?, ?)",
     );
     coach.transaction(() => {
-      for (const w of words) insert.run(today, w.word, w.meaning, w.example, w.from_sentence);
+      for (const w of words) insert.run(today, w.word, w.meaning, w.example, w.from_sentence, w.say);
     })();
     notify("Speech Coach", `${words.length} new words: ${words.map((w) => w.word).join(", ")}`);
-    return finish("ok", { words: words.length });
+    return finish("ok", { words: words.length, slack: await sendDigest(deps, today) });
   } catch (e) {
     return fail(e instanceof Error ? `${e.name}: ${e.message}` : "unknown error");
   } finally {
