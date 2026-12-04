@@ -1,11 +1,9 @@
 import type { Database } from "bun:sqlite";
 import type { SlackMessage } from "../clients/slack";
+import { type FixRow, topFixes } from "../db/fixes";
 import { addDays } from "../domain/time";
 
-export const FIX_LIMIT = 3;
 const QUOTE_WORDS = 20;
-
-type FixRow = { said: string; better: string; reason: string; pattern: string; days: number };
 type WordRow = { word: string; meaning: string; example: string; from_sentence: string; say: string };
 
 // Slack mrkdwn treats &, < and > as control characters; ~ * _ ` would open formatting inside a mark.
@@ -22,27 +20,6 @@ const section = (text: string) => ({ type: "section", text: { type: "mrkdwn", te
 const context = (text: string) => ({ type: "context", elements: [{ type: "mrkdwn", text, verbatim: true }] });
 const DIVIDER = { type: "divider" };
 const num = (n: number): string => n.toLocaleString("en-US");
-
-const topFixes = (coach: Database, day: string): FixRow[] => {
-  const rows = coach
-    .query(
-      `SELECT i.said, i.better, i.reason, i.pattern,
-         (SELECT COUNT(DISTINCT j.day) FROM issues j WHERE j.pattern = i.pattern) AS days
-       FROM issues i JOIN dictations d ON d.id = i.dictation_id
-       WHERE i.day = ? AND i.kind <> 'sound' AND d.text_status = 'done'
-       ORDER BY days DESC, i.id`,
-    )
-    .all(day) as FixRow[];
-  const seen = new Set<string>();
-  const out: FixRow[] = [];
-  for (const row of rows) {
-    if (seen.has(row.pattern)) continue;
-    seen.add(row.pattern);
-    out.push(row);
-    if (out.length === FIX_LIMIT) break;
-  }
-  return out;
-};
 
 type Totals = { words: number; unchecked: number; issues: number };
 

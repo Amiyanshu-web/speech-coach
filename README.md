@@ -26,7 +26,7 @@ A third background process keeps the website running at <http://127.0.0.1:4777>.
 
 | Tab | What you see |
 |---|---|
-| **Today** | The day's 5 new words, the lesson, and each mistake: what you said (struck through in red), the better version, and why. Under each mistake, "What Wispr heard" shows your exact words and plays your recording. |
+| **Today** | Three parts, in this order. **Learn today**: the 5 new words, each with its meaning, your own sentence, that sentence rewritten with the word, and an example. **Fix these first**: the top 3 mistakes, the ones you repeat first, with a practice line. Before the night check, these are yesterday's. **All mistakes**: closed until you open it, with filters, and under each one "What Wispr heard" shows your exact words and plays your recording. |
 | **Calendar** | One dot per day. A darker dot means more mistakes. Click a day to open it. |
 | **Repeats** | The mistakes you make again and again, with how many days each one appeared. |
 | **Search** | Find any word or phrase in everything you have dictated, or in the saved mistakes. |

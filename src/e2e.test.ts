@@ -228,7 +228,7 @@ describe("end to end: the whole user flow", () => {
     const issueDay = await (await h.web("/?day=2026-11-16")).text();
     expect(issueDay).toContain("more fast");
     expect(issueDay).toContain("faster");
-    expect(issueDay).toContain("Lesson");
+    expect(issueDay).toContain("Fix these first");
     const todayHtml = await (await h.web("/")).text();
     for (const w of ["lucid", "terse", "salient", "cogent", "nuance"]) expect(todayHtml).toContain(w);
 

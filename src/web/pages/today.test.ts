@@ -7,6 +7,7 @@ import { ISSUE_GROUPS, dayNumber, median, moodOf, statsSentence, weekdayMonth, t
 const NOW = new Date("2026-11-19T10:00:00Z");
 const TODAY = "2026-11-19";
 const PAST = "2026-11-15";
+const PREV = "2026-11-18";
 
 let db: Database;
 const ctx = (): WebContext => ({ db, now: () => NOW, offsetOf: () => -330, port: 4777 });
@@ -59,16 +60,18 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 describe("todayPage", () => {
-  test("shows lesson items, the 5 words and each issue's said, better, kind and reason for today", async () => {
+  test("shows the words, then the top fix with its lesson practice line, then every issue in a closed list", async () => {
     addDictation("d1", TODAY);
     addIssue("d1", TODAY, { kind: "filler", said: "basically so", better: "start directly", reason: "filler opener" });
     addLesson(TODAY);
     addWords(TODAY);
     const { status, html } = await get();
     expect(status).toBe(200);
-    expect(html).toContain('class="lesson"');
-    expect(html).toContain("Say faster ten times.");
-    expect(html).toContain("Pause instead.");
+    expect(html.indexOf("<h2>Learn today</h2>")).toBeLessThan(html.indexOf('<section class="fixes"><h2>Fix these first</h2>'));
+    expect(html.indexOf('<section class="fixes">')).toBeLessThan(html.indexOf('<details class="issues"><summary><h2>All 1 mistake</h2></summary>'));
+    expect(html).not.toContain('class="lesson"');
+    expect(html).toContain('<p class="practice">Say faster ten times.</p>');
+    expect(html).not.toContain("Pause instead.");
     for (const w of ["alpha", "bravo", "charlie", "delta", "echo"]) expect(html).toContain(w);
     expect(html).toContain("meaning of alpha");
     expect(html).toContain("basically so");
@@ -84,7 +87,8 @@ describe("todayPage", () => {
     const { html } = await get();
     expect(html).toContain("uh so I I goed &lt;b&gt;there&lt;/b&gt;");
     expect(html).not.toContain("<b>there</b>");
-    expect(html.split('<details class="heard">').length - 1).toBe(2);
+    // One fix (both issues share a pattern) plus the two issues in the full list.
+    expect(html.split('<details class="heard">').length - 1).toBe(3);
     expect(html).not.toContain("<details class=\"heard\" open");
   });
 
@@ -171,28 +175,73 @@ describe("todayPage", () => {
     expect(html).not.toContain("<b>x</b>");
   });
 
-  test("issues without a lesson show the issues and no lesson card", async () => {
+  test("issues without a lesson show the top fix with no practice line", async () => {
     addDictation("d1", TODAY);
     addIssue("d1", TODAY, { said: "lonely issue" });
     const { html } = await get();
+    expect(html).toContain('<section class="fixes">');
     expect(html).toContain("lonely issue");
-    expect(html).not.toContain("Say faster ten times.");
-    expect(html).not.toContain('class="lesson"');
+    expect(html).not.toContain('class="practice"');
   });
 
-  test("drops null and partial lesson items and keeps the good one", async () => {
-    const good = { kind: "word", pattern: "p", said: "s1", better: "b1", practice: "practice me" };
+  test("drops null and partial lesson items and keeps the good one's practice line", async () => {
+    addDictation("d1", TODAY);
+    addIssue("d1", TODAY);
+    const good = { kind: "grammar", pattern: "comparative", said: "s1", better: "b1", practice: "practice me" };
     db.run("INSERT INTO lessons (day, json) VALUES (?, ?)", [TODAY, JSON.stringify({ items: [null, { kind: "x" }, good] })]);
     const { status, html } = await get();
     expect(status).toBe(200);
-    expect(html).toContain("practice me");
+    expect(html).toContain('<p class="practice">practice me</p>');
   });
 
-  test("bad lesson JSON gives an empty lesson card, not an error", async () => {
+  test("bad lesson JSON still shows the fixes, without a practice line, not an error", async () => {
+    addDictation("d1", TODAY);
+    addIssue("d1", TODAY);
     db.run("INSERT INTO lessons (day, json) VALUES (?, ?)", [TODAY, "{bad"]);
     const { status, html } = await get();
     expect(status).toBe(200);
-    expect(html).toContain('class="lesson"');
+    expect(html).toContain('<section class="fixes">');
+    expect(html).not.toContain('class="practice"');
+  });
+
+  test("today with no mistakes yet shows yesterday's top fixes with a link to yesterday", async () => {
+    addDictation("d1", PREV);
+    addIssue("d1", PREV, { said: "from yesterday" });
+    addWords(TODAY);
+    const { html } = await get();
+    expect(html).toContain(`<h2>Fix these first <a class="aside" href="/?day=${PREV}">from yesterday</a></h2>`);
+    expect(html).toContain("from yesterday</del>");
+    expect(html).not.toContain('<details class="issues">');
+  });
+
+  test("an earlier day with no mistakes shows no fixes from the day before it", async () => {
+    addDictation("d1", "2026-11-10");
+    addIssue("d1", "2026-11-10", { said: "older" });
+    const { html } = await get("?day=2026-11-11");
+    expect(html).not.toContain('<section class="fixes">');
+  });
+
+  test("shows at most 3 fixes, one per pattern, repeats first with how many days, and no sound notes", async () => {
+    addDictation("d0", "2026-11-10");
+    addDictation("d1", TODAY);
+    const issue = (id: string, day: string, kind: string, said: string, pattern: string) =>
+      db.run("INSERT INTO issues (dictation_id, day, kind, said, better, reason, pattern) VALUES (?, ?, ?, ?, 'x', 'r', ?)", [
+        id, day, kind, said, pattern,
+      ]);
+    issue("d0", "2026-11-10", "grammar", "old", "rep");
+    issue("d1", TODAY, "sound", "snd", "s");
+    issue("d1", TODAY, "grammar", "one", "p1");
+    issue("d1", TODAY, "grammar", "two", "p2");
+    issue("d1", TODAY, "grammar", "two again", "p2");
+    issue("d1", TODAY, "grammar", "again", "rep");
+    issue("d1", TODAY, "grammar", "three", "p3");
+    const { html } = await get();
+    const fixes = html.slice(html.indexOf('<section class="fixes">'), html.indexOf('<details class="issues">'));
+    expect([...fixes.matchAll(/<del class="said" style="--i:\d+">([a-z ]+)<\/del>/g)].map((m) => m[1])).toEqual([
+      "again", "one", "two",
+    ]);
+    expect(fixes).toContain('<p class="meta repeat">Made on 2 days</p>');
+    expect(fixes.match(/Made on/g)).toHaveLength(1);
   });
 
   test("a day with no data shows an empty state, not an error", async () => {
@@ -262,7 +311,8 @@ describe("todayPage layout", () => {
     addIssue("d1", TODAY, { kind: "filler", said: "f2" });
     addIssue("d1", TODAY, { kind: "grammar", said: "g1" });
     addIssue("d1", TODAY, { kind: "word", said: "w1" });
-    const { html } = await get();
+    const { html: page } = await get();
+    const html = page.slice(page.indexOf('<details class="issues">'));
     const heads = [...html.matchAll(/<h3>([A-Za-z ]+)<\/h3>/g)].map((m) => m[1]);
     expect(heads).toEqual(["Grammar", "Word choice", "Fillers", "Sounds"]);
     expect(ISSUE_GROUPS.map(([k]) => k)).toEqual(["grammar", "word", "filler", "sound"]);
@@ -307,16 +357,17 @@ describe("todayPage layout", () => {
     );
   });
 
-  test("each issue and lesson item takes the mark of its kind and a circled code in the margin note", async () => {
+  test("each fix and issue takes the mark of its kind, a circled code in the margin, and the fix its practice line", async () => {
     addDictation("d1", TODAY);
     addIssue("d1", TODAY, { kind: "filler", said: "like check", better: "check" });
     addIssue("d1", TODAY, { kind: "word", said: "w1", better: "w2" });
     addLesson(TODAY);
     const { html } = await get();
-    expect(html).toContain('<span class="fix k-filler"><del class="said cut" style="--i:3">like</del> check');
+    expect(html).toMatch(/<span class="fix k-filler"><del class="said cut" style="--i:\d+">like<\/del> check/);
     expect(html).toContain('<span class="fix k-word">');
-    expect(html).toContain('<p class="note"><span class="ring ring-fl" aria-hidden="true">fl</span><span class="reason">');
-    expect(html).toContain('<p class="note"><span class="ring ring-gr" aria-hidden="true">gr</span><span class="kind vh">Grammar</span></p><p class="practice">Say faster ten times.</p>');
+    expect(html).toContain(
+      '<p class="note"><span class="ring ring-fl" aria-hidden="true">fl</span><span class="reason">comparative form</span></p><p class="practice">Say faster ten times.</p>',
+    );
   });
 
   test("shows each mistake inside the sentence the dictation text gives, escaped, and alone when the text lacks it", async () => {
@@ -334,9 +385,10 @@ describe("todayPage layout", () => {
     addWords(TODAY);
     const { html } = await get();
     expect(html.match(/class="entry"/g)?.length).toBe(5);
-    expect(html).toMatch(/<strong class="word">alpha<\/strong><\/p><p class="meaning">meaning of alpha<\/p><p class="example">example of alpha<\/p>/);
-    expect(html).toContain("Words for today");
-    expect(html).toContain('<p class="example">example of alpha</p>');
+    expect(html).toContain(
+      '<strong class="word">alpha</strong></p><p class="meaning">meaning of alpha</p><p class="you-said"><span class="label">You said</span> <em>sentence with alpha</em></p><p class="example"><span class="label">Example</span> example of alpha</p>',
+    );
+    expect(html).toContain("<h2>Learn today</h2>");
     expect(html).toContain('<p class="hw"><span class="caret" aria-hidden="true"></span><strong class="word">alpha</strong>');
     expect(html).toContain("<em>sentence with alpha</em>");
   });
@@ -356,31 +408,32 @@ describe("todayPage layout", () => {
     expect(html).not.toContain("Nothing analysed");
   });
 
-  test("an unknown issue kind never throws and is not shown as a group", async () => {
+  test("a lesson item with an unknown kind never throws", async () => {
     addDictation("d1", TODAY);
-    addLesson(TODAY);
-    db.run("UPDATE lessons SET json = ? WHERE day = ?", [
-      JSON.stringify({ items: [{ kind: "constructor", said: "a", better: "b", practice: "p" }] }),
+    addIssue("d1", TODAY);
+    db.run("INSERT INTO lessons (day, json) VALUES (?, ?)", [
       TODAY,
+      JSON.stringify({ items: [{ kind: "constructor", pattern: "comparative", said: "a", better: "b", practice: "p" }] }),
     ]);
     const { status, html } = await get();
     expect(status).toBe(200);
-    expect(html).toContain('<li class="mark"><p class="line"><span class="fix"><del class="said" style="--i:0">a</del> <ins class="better">b</ins></span></p><p class="note"><span class="kind vh">constructor</span></p>');
+    expect(html).toContain('<p class="practice">p</p>');
   });
 
   test("shows the Say line under You said when the word has one, and no Say line when it is empty", async () => {
     addWords(TODAY);
     db.run("UPDATE daily_words SET say = 'better with alpha' WHERE word = 'alpha'");
     const { html } = await get();
-    expect(html).toContain('<p class="you-said">You said: <em>sentence with alpha</em></p><p class="you-said">Say: better with alpha</p>');
-    expect(html).not.toContain("Say: </p>");
-    expect((html.match(/Say: /g) ?? []).length).toBe(1);
+    expect(html).toContain(
+      '<p class="meaning">meaning of alpha</p><p class="say"><span class="label">Say</span> better with alpha</p><p class="you-said">',
+    );
+    expect(html.match(/class="say"/g)).toHaveLength(1);
   });
 
   test("puts You said and the person's sentence on their own grey line", async () => {
     addWords(TODAY);
     const { html } = await get();
-    expect(html).toContain('<p class="you-said">You said: <em>sentence with alpha</em></p>');
+    expect(html).toContain('<p class="you-said"><span class="label">You said</span> <em>sentence with alpha</em></p>');
   });
 });
 
@@ -536,6 +589,7 @@ describe("todayPage mood and pen strike", () => {
     const { html } = await get();
     expect(html).toContain('data-page="today"');
     const marks = [...html.matchAll(/<del class="said" style="--i:(\d+)">/g)].map((m) => Number(m[1]));
-    expect(marks).toEqual([0, 1, 2, 3]);
+    // One top fix (both issues share a pattern), then the two issues in the full list.
+    expect(marks).toEqual([0, 1, 2]);
   });
 });
