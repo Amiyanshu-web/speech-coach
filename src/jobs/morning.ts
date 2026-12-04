@@ -62,6 +62,7 @@ export type MorningDeps = {
   compileOptions?: () => string[];
   slack?: SlackApi;
   siteUrl?: string;
+  isUserActive?: () => boolean;
 };
 
 export type MorningResult = { status: RunStatus | "skipped"; detail: Record<string, unknown> };
@@ -98,6 +99,7 @@ export const runMorning = async (deps: MorningDeps): Promise<MorningResult> => {
   const now = deps.now();
   const gate = shouldRun({ db: coach, kind: "morning", now, scheduledHour: SCHEDULED_HOURS.morning, offsetOf });
   if (!gate.run) return { status: "skipped", detail: { reason: gate.reason } };
+  if (deps.isUserActive && !deps.isUserActive()) return { status: "skipped", detail: { reason: "user-idle" } };
 
   const lock = acquireLock({
     path: deps.lockPath,

@@ -231,15 +231,15 @@ describe("recordFailedStart", () => {
     expect(record()).toEqual({ recorded: true, notify: true });
   });
 
-  test("the morning kind uses its 09:00 schedule", () => {
-    // 2026-11-19T04:00Z is 09:30 local. An ok run at 03:00Z is 08:30 local, before 09:00.
+  test("the morning kind uses its 06:00 schedule", () => {
+    // 2026-11-19T04:00Z is 09:30 local. An ok run at 00:00Z is 05:30 local, before 06:00.
     const at = new Date("2026-11-19T04:00:00Z");
-    insert("morning", "ok", "2026-11-19T03:00:00.000Z");
+    insert("morning", "ok", "2026-11-19T00:00:00.000Z");
     expect(recordFailedStart({ db, kind: "morning", now: at, error: "e", offsetOf })).toEqual({
       recorded: true,
       notify: true,
     });
-    insert("morning", "ok", "2026-11-19T03:45:00.000Z");
+    insert("morning", "ok", "2026-11-19T00:45:00.000Z");
     expect(recordFailedStart({ db, kind: "morning", now: at, error: "e", offsetOf }).recorded).toBe(false);
   });
 });

@@ -18,7 +18,8 @@ export type RunRow = {
 const STREAK_LENGTH = 3;
 const MAX_ERROR_LENGTH = 300;
 
-export const SCHEDULED_HOURS = { nightly: 21, morning: 9 } as const satisfies Record<JobKind, number>;
+// The morning job may run from 06:00; launchd checks every 10 minutes and the job waits until the person uses the Mac.
+export const SCHEDULED_HOURS = { nightly: 21, morning: 6 } as const satisfies Record<JobKind, number>;
 
 export const startRun = (db: Database, kind: JobKind, now: Date): number =>
   Number(

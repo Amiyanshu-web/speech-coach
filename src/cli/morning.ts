@@ -9,6 +9,7 @@ import { getClaudeModel, getGeminiModels } from "../db/settings";
 import { runMorning } from "../jobs/morning";
 import { recordFailedStart } from "../jobs/runs";
 import { createLogger } from "../log";
+import { isUserActive } from "../idle";
 import { notify } from "../notify";
 import { portFromEnv } from "../web/server";
 
@@ -55,9 +56,11 @@ const main = async (): Promise<number> => {
       claudeModel,
       geminiModels,
       slack,
+      isUserActive: () => isUserActive(),
       siteUrl: `http://127.0.0.1:${portFromEnv(process.env.SPEECH_COACH_PORT)}`,
     });
-    log.info("morning run finished", { status: result.status });
+    // launchd starts this every 10 minutes; a skip is the normal case and is not logged.
+    if (result.status !== "skipped") log.info("morning run finished", { status: result.status });
     return result.status === "failed" ? 1 : 0;
   } finally {
     coach.close();

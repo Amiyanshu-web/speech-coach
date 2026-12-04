@@ -352,6 +352,21 @@ describe("runMorning", () => {
     expect(notices.map((n) => n.message)).toEqual(["5 new words: alpha, beta, gamma, delta, epsilon"]);
   });
 
+  test("waits while the person is not using the Mac: skipped with 0 calls and no run row", async () => {
+    addDictation(TODAY, "some text");
+    const { claude, notices } = setup();
+    const result = await runMorning({
+      coach, wisprPath, claude, gemini: createFakeGemini({ handler: () => ok([]), modelIds: GEMINI }),
+      log: createLogger(() => {}), now: () => new Date(MORNING), offsetOf, pid: process.pid,
+      lockPath: path.join(dir, "idle.lock"), notify: () => {}, claudeModel: CLAUDE, geminiModels: GEMINI,
+      compileOptions: () => ["ENABLE_FTS5"], isUserActive: () => false,
+    });
+    expect(result).toEqual({ status: "skipped", detail: { reason: "user-idle" } });
+    expect(claude.calls).toHaveLength(0);
+    expect(notices).toHaveLength(0);
+    expect(runRows()).toEqual([]);
+  });
+
   test("a Claude error sends no Slack message", async () => {
     addDictation(TODAY, "some text");
     const { slack, posts } = fakeSlack();

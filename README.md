@@ -18,7 +18,7 @@ Every day, two jobs run in the background:
    2. It sends the text to Claude, which finds grammar, word-choice and filler-word mistakes.
    3. It sends the recordings to Gemini, which gives notes on pronunciation.
    4. It saves the mistakes and writes a short lesson for each day.
-2. **At 09:00, the morning job runs.** It asks Claude for 5 new words that fit your technical
+2. **In the morning, when you start using your Mac (from 06:00), the morning job runs.** It asks Claude for 5 new words that fit your technical
    level and your recent mistakes, then shows a Mac notification. If you set up Slack, it also
    sends you one Slack message with yesterday's top 3 fixes, the 5 words, and links to the website.
 
@@ -32,7 +32,11 @@ A third background process keeps the website running at <http://127.0.0.1:4777>.
 | **Search** | Find any word or phrase in everything you have dictated, or in the saved mistakes. |
 | **Settings** | Apps to skip, which AI models to use, and the history of recent runs. |
 
-If your Mac is asleep or off at 21:00 or 09:00, the job runs the next time you log in.
+If your Mac is asleep or off at 21:00, the night job runs the next time you log in. The morning
+job is checked every 10 minutes and runs once a day, the first time after 06:00 that you have used
+the keyboard or mouse in the last 5 minutes. This keeps it out of the short background wakes macOS
+does while the lid is closed. A failed morning run is tried again 10 minutes later, up to 3 times.
+Each Claude request has a 10-minute limit and is tried 3 times when the connection drops.
 
 ## Tech stack
 
@@ -147,7 +151,7 @@ This writes three files to `~/Library/LaunchAgents/` and loads them:
 | Agent | When it runs |
 |---|---|
 | `local.speech-coach.nightly` | 21:00, and at login if it missed a run |
-| `local.speech-coach.morning` | 09:00, and at login if it missed a run |
+| `local.speech-coach.morning` | Every 10 minutes; runs once a day after 06:00 when you use the Mac |
 | `local.speech-coach.web` | All the time, at <http://127.0.0.1:4777> |
 
 The first night job reads all your past Wispr history, so it can take 20 to 30 minutes.

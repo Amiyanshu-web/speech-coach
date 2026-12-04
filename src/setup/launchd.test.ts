@@ -74,11 +74,14 @@ describe("buildAgents", () => {
     );
   });
 
-  test("nightly runs at 21:00 and morning at 09:00", () => {
+  test("nightly runs at 21:00 and morning every 10 minutes with no calendar time", () => {
     const calendar = (h: number) =>
       new RegExp(`<key>StartCalendarInterval</key>\\s*<dict>\\s*<key>Hour</key>\\s*<integer>${h}</integer>\\s*<key>Minute</key>\\s*<integer>0</integer>\\s*</dict>`);
     expect(byLabel("local.speech-coach.nightly").xml).toMatch(calendar(21));
-    expect(byLabel("local.speech-coach.morning").xml).toMatch(calendar(9));
+    const morning = byLabel("local.speech-coach.morning").xml;
+    expect(morning).toMatch(/<key>StartInterval<\/key>\s*<integer>600<\/integer>/);
+    expect(morning).not.toContain("StartCalendarInterval");
+    expect(byLabel("local.speech-coach.nightly").xml).not.toContain("StartInterval</key>");
   });
 
   test("RunAtLoad is true for all three", () => {

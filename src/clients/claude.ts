@@ -31,7 +31,7 @@ type SdkMessage = Pick<Anthropic.Message, "stop_reason" | "content" | "stop_deta
 
 export type ClaudeSdkLike = {
   messages: {
-    stream(body: Anthropic.MessageStreamParams): { finalMessage(): Promise<SdkMessage> };
+    stream(body: Anthropic.MessageStreamParams, options?: { signal?: AbortSignal }): { finalMessage(): Promise<SdkMessage> };
   };
   models: { list(): AsyncIterable<{ id: string }> };
 };
@@ -52,35 +52,59 @@ export const describeClaudeError = (e: unknown): string => {
   return describeError(e);
 };
 
+// One request may stall for an hour when the Mac sleeps or changes network mid-stream.
+export const REQUEST_TIMEOUT_MS = 10 * 60_000;
+export const RETRY_BACKOFF_MS = [5_000, 20_000];
+
+// Retry dropped connections, timeouts, rate limits and server errors; a 4xx such as a bad key or request fails at once.
+export const isRetryable = (e: unknown): boolean => {
+  if (!(e instanceof Anthropic.APIError) || e.status === undefined) return true;
+  return e.status === 408 || e.status === 409 || e.status === 429 || e.status >= 500;
+};
+
 export const createClaudeClient = ({
   apiKey,
   model,
   log,
   sdk,
+  sleep = (ms) => Bun.sleep(ms),
+  timeoutMs = REQUEST_TIMEOUT_MS,
 }: {
   apiKey: string;
   model: string;
   log: Logger;
   sdk?: ClaudeSdkLike;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
 }): ClaudeApi => {
   const client = sdk ?? fromAnthropic(new Anthropic({ apiKey }));
 
   const structured = async <T>(req: StructuredRequest<T>): Promise<Result<T, ClaudeError>> => {
-    let message: SdkMessage;
-    try {
-      message = await client.messages
-        .stream({
-          model,
-          max_tokens: req.maxTokens,
-          system: req.system,
-          messages: [{ role: "user", content: req.user }],
-          output_config: { format: { type: "json_schema", schema: req.schema }, effort: "medium" },
-        })
-        .finalMessage();
-    } catch (e) {
-      const message = describeClaudeError(e);
-      log.error("claude request failed", { error: message });
-      return err({ kind: "api", message });
+    let message: SdkMessage | undefined;
+    for (let attempt = 0; message === undefined; attempt++) {
+      try {
+        message = await client.messages
+          .stream(
+            {
+              model,
+              max_tokens: req.maxTokens,
+              system: req.system,
+              messages: [{ role: "user", content: req.user }],
+              output_config: { format: { type: "json_schema", schema: req.schema }, effort: "medium" },
+            },
+            { signal: AbortSignal.timeout(timeoutMs) },
+          )
+          .finalMessage();
+      } catch (e) {
+        const error = describeClaudeError(e);
+        const wait = RETRY_BACKOFF_MS[attempt];
+        if (wait === undefined || !isRetryable(e)) {
+          log.error("claude request failed", { error, attempts: attempt + 1 });
+          return err({ kind: "api", message: error });
+        }
+        log.warn("claude request failed, retrying", { error, attempt: attempt + 1, waitMs: wait });
+        await sleep(wait);
+      }
     }
     if (message.stop_reason === "refusal") {
       const category = message.stop_details?.category;
