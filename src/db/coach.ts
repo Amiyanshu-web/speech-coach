@@ -76,6 +76,18 @@ CREATE TRIGGER IF NOT EXISTS issues_au AFTER UPDATE OF said, better, reason ON i
 END;
 `;
 
+// Columns added after the first release. CREATE TABLE IF NOT EXISTS does not add them to an existing table.
+const addMissingColumns = (db: Database): void => {
+  const cols = db.query("PRAGMA table_info(daily_words)").all() as { name: string }[];
+  if (cols.some((c) => c.name === "say")) return;
+  try {
+    db.exec("ALTER TABLE daily_words ADD COLUMN say TEXT NOT NULL DEFAULT ''");
+  } catch (e) {
+    // The web, morning and night agents start together at login; another one may have added it first.
+    if (!(e instanceof Error && e.message.includes("duplicate column name"))) throw e;
+  }
+};
+
 const insideWisprFolder = (file: string): boolean =>
   path
     .resolve(file)
@@ -92,6 +104,7 @@ export const openCoachDb = (file: string): Result<Database> => {
     db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(SCHEMA);
+    addMissingColumns(db);
     return ok(db);
   } catch (e) {
     db?.close();

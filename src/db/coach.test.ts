@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -94,6 +94,18 @@ describe("openCoachDb", () => {
     expect(db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
     expect(db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()?.timeout).toBe(5000);
     expect(db.query<{ foreign_keys: number }, []>("PRAGMA foreign_keys").get()?.foreign_keys).toBe(1);
+  });
+
+  test("adds the say column to a daily_words table from before it existed and keeps its rows", () => {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const old = new Database(dbPath);
+    old.exec(
+      "CREATE TABLE daily_words (day TEXT NOT NULL, word TEXT NOT NULL, meaning TEXT NOT NULL, example TEXT NOT NULL, from_sentence TEXT NOT NULL, PRIMARY KEY (day, word))",
+    );
+    old.run("INSERT INTO daily_words VALUES ('2026-11-01', 'terse', 'm', 'e', 's')");
+    old.close();
+    const db = openOk(dbPath);
+    expect(db.query("SELECT word, say FROM daily_words").all()).toEqual([{ word: "terse", say: "" }]);
   });
 
   test("creates every table", () => {
