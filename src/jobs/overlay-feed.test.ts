@@ -591,3 +591,34 @@ describe("INV-3: refreshOverlayFeed never throws and returns void", () => {
     expect(expectOneWarn(lines).error).toContain("permission denied");
   });
 });
+
+const finallyBlock = (source: string): string => {
+  const start = source.indexOf("} finally {");
+  if (start === -1) return "";
+  const open = source.indexOf("{", start + 1);
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    if (source[i] === "}") depth--;
+    if (depth === 0) return source.slice(open + 1, i);
+  }
+  return "";
+};
+
+describe("INV-3: the morning and night CLIs refresh the feed in their finally block", () => {
+  for (const name of ["morning", "nightly"]) {
+    const source = readFileSync(join(import.meta.dir, `../cli/${name}.ts`), "utf8");
+
+    test(`src/cli/${name}.ts imports refreshOverlayFeed`, () => {
+      expect(source).toContain('import { refreshOverlayFeed } from "../jobs/overlay-feed";');
+    });
+
+    test(`src/cli/${name}.ts calls refreshOverlayFeed( before coach.close() inside finally`, () => {
+      const block = finallyBlock(source);
+      expect(block).toContain("coach.close()");
+      const refresh = block.indexOf("refreshOverlayFeed(");
+      expect(refresh).toBeGreaterThanOrEqual(0);
+      expect(refresh).toBeLessThan(block.indexOf("coach.close()"));
+    });
+  }
+});

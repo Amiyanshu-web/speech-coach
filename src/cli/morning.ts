@@ -7,6 +7,7 @@ import { resolvePaths } from "../config/paths";
 import { openCoachDb } from "../db/coach";
 import { getClaudeModel, getGeminiModels } from "../db/settings";
 import { runMorning } from "../jobs/morning";
+import { refreshOverlayFeed } from "../jobs/overlay-feed";
 import { recordFailedStart } from "../jobs/runs";
 import { createLogger } from "../log";
 import { isUserActive } from "../idle";
@@ -63,6 +64,7 @@ const main = async (): Promise<number> => {
     if (result.status !== "skipped") log.info("morning run finished", { status: result.status });
     return result.status === "failed" ? 1 : 0;
   } finally {
+    refreshOverlayFeed({ coach, file: paths.overlayFeed, now: new Date(), log });
     coach.close();
   }
 };
