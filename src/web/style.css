@@ -120,12 +120,23 @@ label input, label textarea { font: 400 18px/1.4 var(--serif); }
 .word { font: 700 21px/1.25 var(--serif); }
 .caret { display: inline-block; flex: none; width: 9px; height: 9px; margin: 0 8px 0 3px; border: solid var(--blue); border-width: 1.6px 1.6px 0 0; transform: rotate(45deg); align-self: center; }
 .hw:has(.caret) { gap: 0; flex-wrap: nowrap; }
-.example { font-style: italic; margin-top: 2px; }
+.example { font-style: italic; margin-top: 4px; }
 .you-said { margin-top: 4px; }
-.lesson-list .mark { padding: 8px 0; }
-.lesson-list .mark + .mark { margin-top: 16px; }
-.lesson .line { font-size: 22px; }
+.say { margin-top: 6px; color: var(--ink); }
+.label { font: 600 13px/1 var(--sans); font-style: normal; color: var(--graphite); margin-right: 6px; }
+.fixes .mark { padding: 8px 0; }
+.fixes .mark + .mark { margin-top: 16px; }
+.fixes .line { font-size: 22px; }
 .practice { font-style: italic; margin-top: 2px; }
+.repeat { margin-top: 2px; }
+h2 .aside { font-weight: 400; color: var(--graphite); margin-left: 8px; }
+details.issues { margin-top: 44px; }
+details.issues > summary { list-style: none; cursor: pointer; }
+details.issues > summary::-webkit-details-marker { display: none; }
+details.issues > summary h2 { margin-top: 0; display: flex; justify-content: space-between; align-items: baseline; }
+details.issues > summary h2::after { content: "Show"; font-weight: 400; color: var(--graphite); }
+details.issues[open] > summary h2::after { content: "Hide"; }
+details.issues > summary:hover h2::after { color: var(--ink); }
 .filters { display: flex; flex-wrap: wrap; gap: 0 18px; margin: 14px 0 6px; }
 .filter { display: inline-block; font: 400 16px/1.3 var(--sans); padding: 7px 0; color: var(--graphite); }
 .filter:hover { color: var(--ink); }
@@ -136,7 +147,7 @@ label input, label textarea { font: 400 18px/1.4 var(--serif); }
 .mark { padding: 6px 0; }
 .line { font-size: 20px; line-height: 1.5; overflow-wrap: anywhere; }
 .mark .reason { display: block; }
-.mark .heard, .mark .practice { grid-column: 1; }
+.mark .heard, .mark .practice, .mark .repeat { grid-column: 1; }
 
 /* The correction mark: the fix is written above the marked-out words. */
 .fix { position: relative; }

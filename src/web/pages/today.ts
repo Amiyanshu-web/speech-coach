@@ -1,5 +1,6 @@
+import { type FixRow, topFixes } from "../../db/fixes";
 import { addDays, parseWisprTimestamp, todayLocal } from "../../domain/time";
-import { escapeHtml, htmlResponse, kindLabel, kindRing, layout, proofLine, type Handler, type Mood } from "../html";
+import { escapeHtml, htmlResponse, kindRing, layout, proofLine, type Handler, type Mood } from "../html";
 
 type LessonItem = { kind: string; pattern: string; said: string; better: string; practice: string };
 type IssueRow = {
@@ -25,7 +26,7 @@ const clipPlayer = (id: string): string =>
   `<svg class="wave" viewBox="0 0 240 32" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Recording position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" hidden></svg>` +
   `<span class="time" hidden>0:00 / 0:00</span></div>`;
 
-const heardBlock = (i: IssueRow, now: Date): string => {
+const heardBlock = (i: Pick<IssueRow, "ts" | "audio_status" | "dictation_id" | "asr_text">, now: Date): string => {
   const at = i.ts ? parseWisprTimestamp(i.ts) : null;
   const playable =
     i.audio_status !== "skipped" && at?.ok === true && now.getTime() - at.value <= AUDIO_KEPT_MS;
@@ -34,7 +35,7 @@ const heardBlock = (i: IssueRow, now: Date): string => {
   if (!raw && !player) return "";
   return `<details class="heard"><summary>What Wispr heard</summary>${raw}${player}</details>`;
 };
-type WordRow = { word: string; meaning: string; example: string; from_sentence: string };
+type WordRow = { word: string; meaning: string; example: string; from_sentence: string; say: string };
 
 const isRealDay = (s: string): boolean =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) && addDays(s, 0) === s;
@@ -123,6 +124,27 @@ export const ISSUE_GROUPS: ReadonlyArray<readonly [string, string]> = [
 
 const FILTER_SCRIPT = `(()=>{const bar=document.querySelector("[data-filters]");if(!bar)return;bar.hidden=false;bar.addEventListener("click",(e)=>{const b=e.target.closest("button[data-filter]");if(!b)return;const f=b.dataset.filter;bar.querySelectorAll("button").forEach((x)=>x.setAttribute("aria-pressed",String(x===b)));document.querySelectorAll("[data-kind]").forEach((s)=>{s.hidden=f!=="all"&&s.dataset.kind!==f;if(s.hidden)s.querySelectorAll("audio").forEach((a)=>a.pause());});});})();`;
 
+const practiceByPattern = (json: string | undefined): Map<string, string> =>
+  new Map(parseLesson(json ?? "{}").flatMap((i) => (i.pattern ? [[i.pattern, i.practice] as const] : [])));
+
+const fixesSection = (
+  fixes: readonly FixRow[],
+  practice: Map<string, string>,
+  heading: string,
+  now: Date,
+  nextMark: () => number,
+): string => {
+  if (fixes.length === 0) return "";
+  const items = fixes
+    .map((f) => {
+      const tip = practice.get(f.pattern);
+      const repeat = f.days > 1 ? `<p class="meta repeat">Made on ${f.days} days</p>` : "";
+      return `<li class="mark">${proofLine(f.said, f.better, nextMark(), f.kind, f.asr_text)}<p class="note">${kindRing(f.kind)}<span class="reason">${escapeHtml(f.reason)}</span></p>${tip ? `<p class="practice">${escapeHtml(tip)}</p>` : ""}${repeat}${heardBlock(f, now)}</li>`;
+    })
+    .join("");
+  return `<section class="fixes"><h2>${heading}</h2><ul class="plain issue">${items}</ul></section>`;
+};
+
 const issuesSection = (issues: readonly IssueRow[], now: Date, nextMark: () => number): string => {
   if (issues.length === 0) return "";
   const groups = ISSUE_GROUPS.map(([kind, label]) => ({
@@ -148,7 +170,8 @@ const issuesSection = (issues: readonly IssueRow[], now: Date, nextMark: () => n
           .join("")}</ul></section>`,
     )
     .join("");
-  return `<section class="issues"><h2>Mistakes</h2><p class="filters" data-filters hidden>${filters}</p>${sections}<script>${FILTER_SCRIPT}</script></section>`;
+  const title = `All ${num(issues.length)} ${issues.length === 1 ? "mistake" : "mistakes"}`;
+  return `<details class="issues"><summary><h2>${title}</h2></summary><p class="filters" data-filters hidden>${filters}</p>${sections}<script>${FILTER_SCRIPT}</script></details>`;
 };
 
 export const todayPage: Handler = (req, ctx) => {
@@ -158,7 +181,7 @@ export const todayPage: Handler = (req, ctx) => {
 
   const lessonRow = ctx.db.query("SELECT json FROM lessons WHERE day = ?").get(day) as { json: string } | null;
   const words = ctx.db
-    .query("SELECT word, meaning, example, from_sentence FROM daily_words WHERE day = ? ORDER BY word")
+    .query("SELECT word, meaning, example, from_sentence, say FROM daily_words WHERE day = ? ORDER BY word")
     .all(day) as WordRow[];
   const issues = ctx.db
     .query(`SELECT i.kind, i.said, i.better, i.reason, i.dictation_id, d.ts, d.asr_text, d.audio_status, d.text_status
@@ -180,19 +203,21 @@ export const todayPage: Handler = (req, ctx) => {
     .all(addDays(day, -BASELINE_DAYS), day) as DayTotals[];
   const counted = issues.filter((i) => i.text_status === "done").length;
   const mood = moodOf({ words: spoken.n, issues: counted }, earlier);
-  const lesson = lessonRow
-    ? `<section class="lesson"><h2>Lesson</h2><ul class="plain lesson-list">${parseLesson(lessonRow.json)
-        .map(
-          (i) =>
-            `<li class="mark">${proofLine(i.said, i.better, nextMark(), i.kind)}<p class="note">${kindRing(i.kind)}<span class="kind vh">${escapeHtml(kindLabel(i.kind))}</span></p><p class="practice">${escapeHtml(i.practice)}</p></li>`,
-        )
-        .join("")}</ul></section>`
-    : "";
+  // Before tonight's check, today has no mistakes yet: show yesterday's top fixes, as the Slack message does.
+  const fixDay = day === today && issues.length === 0 ? addDays(day, -1) : day;
+  const fixLesson =
+    fixDay === day
+      ? lessonRow?.json
+      : (ctx.db.query("SELECT json FROM lessons WHERE day = ?").get(fixDay) as { json: string } | null)?.json;
+  const fixes = topFixes(ctx.db, fixDay);
+  const fixesHeading =
+    fixDay === day ? "Fix these first" : `Fix these first <a class="aside" href="/?day=${fixDay}">from yesterday</a>`;
+  const fixList = fixesSection(fixes, practiceByPattern(fixLesson), fixesHeading, ctx.now(), nextMark);
   const wordsSection = words.length
-    ? `<section class="words"><h2>Words for today</h2><ul class="plain entries">${words
+    ? `<section class="words"><h2>Learn today</h2><ul class="plain entries">${words
         .map(
           (w) =>
-            `<li class="entry"><p class="hw"><span class="caret" aria-hidden="true"></span><strong class="word">${escapeHtml(w.word)}</strong></p><p class="meaning">${escapeHtml(w.meaning)}</p><p class="example">${escapeHtml(w.example)}</p><p class="you-said">You said: <em>${escapeHtml(w.from_sentence)}</em></p></li>`,
+            `<li class="entry"><p class="hw"><span class="caret" aria-hidden="true"></span><strong class="word">${escapeHtml(w.word)}</strong></p><p class="meaning">${escapeHtml(w.meaning)}</p>${w.say.trim() ? `<p class="say"><span class="label">Say</span> ${escapeHtml(w.say)}</p>` : ""}<p class="you-said"><span class="label">You said</span> <em>${escapeHtml(w.from_sentence)}</em></p><p class="example"><span class="label">Example</span> ${escapeHtml(w.example)}</p></li>`,
         )
         .join("")}</ul></section>`
     : "";
@@ -208,6 +233,6 @@ export const todayPage: Handler = (req, ctx) => {
   const picker = `<form class="picker" method="get" action="/"><label><span class="vh">Go to day</span><input type="date" name="day" value="${day}"></label><button type="submit" class="text">Go</button></form>`;
   const hero = `<div class="hero"><h1><span class="daynum">${dayNumber(day)}</span> <span class="dayname">${weekdayMonth(day)}</span></h1><div class="daynav">${prev}${next}${picker}</div></div>`;
   return htmlResponse(
-    layout({ title: "Today", active: "/", mood, page: "today", body: `${hero}${stats}${moodNote}${empty}${wordsSection}${lesson}${issueList}` }),
+    layout({ title: "Today", active: "/", mood, page: "today", body: `${hero}${stats}${moodNote}${empty}${wordsSection}${fixList}${issueList}` }),
   );
 };

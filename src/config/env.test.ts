@@ -33,6 +33,18 @@ describe("loadEnv", () => {
     });
   });
 
+  test("adds the Slack webhook URL when the file has one", async () => {
+    const readText = async () => "GEMINI_API_KEY=g\nANTHROPIC_API_KEY=a\nSLACK_WEBHOOK_URL=https://hooks.slack.com/services/T/B/x\n";
+    const result = await loadEnv("/any", readText);
+    expect(result.ok && result.value.slackWebhookUrl).toBe("https://hooks.slack.com/services/T/B/x");
+  });
+
+  test("leaves the Slack webhook URL out when the file has none or it is empty", async () => {
+    const readText = async () => "GEMINI_API_KEY=g\nANTHROPIC_API_KEY=a\nSLACK_WEBHOOK_URL=\n";
+    const result = await loadEnv("/any", readText);
+    expect(result.ok && "slackWebhookUrl" in result.value).toBe(false);
+  });
+
   test("names only the missing variable and never prints the other key", async () => {
     const sentinel = "SENTINEL-gemini-secret-value";
     const readText = async () => `GEMINI_API_KEY=${sentinel}\n`;

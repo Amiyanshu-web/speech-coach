@@ -32,10 +32,12 @@ const makeSdk = (
   modelPages: string[][] = [],
 ) => {
   const bodies: Record<string, unknown>[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   const sdk = {
     messages: {
-      stream: (body: Record<string, unknown>) => {
+      stream: (body: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
         bodies.push(body);
+        signals.push(options?.signal);
         return { finalMessage: async () => respond(body) };
       },
     },
@@ -46,7 +48,7 @@ const makeSdk = (
         })(),
     },
   } as unknown as ClaudeSdkLike;
-  return { sdk, bodies };
+  return { sdk, bodies, signals };
 };
 
 const setup = (
@@ -55,9 +57,13 @@ const setup = (
 ) => {
   const lines: string[] = [];
   const log = createLogger((line) => lines.push(line));
-  const { sdk, bodies } = makeSdk(respond, modelPages);
-  const claude = createClaudeClient({ apiKey: SENTINEL_KEY, model: MODEL, log, sdk });
-  return { claude, bodies, lines };
+  const { sdk, bodies, signals } = makeSdk(respond, modelPages);
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+  };
+  const claude = createClaudeClient({ apiKey: SENTINEL_KEY, model: MODEL, log, sdk, sleep });
+  return { claude, bodies, lines, sleeps, signals };
 };
 
 const request = (maxTokens = 1234) => ({
@@ -189,6 +195,69 @@ describe("structured response handling", () => {
     const result = await claude.structured(request());
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.kind).toBe("api");
+  });
+});
+
+describe("retries", () => {
+  const status = (code: number) =>
+    new Anthropic.APIError(code, { type: "error", error: { type: "some_error" } }, "msg", new Headers());
+
+  test("every request carries an abort signal so a stalled stream ends", async () => {
+    const { claude, signals } = setup(() => textMessage('{"n":1}'));
+    await claude.structured(request());
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+  });
+
+  test("a dropped connection is tried again after 5 s and 20 s and the third answer is used", async () => {
+    let calls = 0;
+    const { claude, sleeps, lines } = setup(() => {
+      calls++;
+      if (calls < 3) throw new Error("ECONNRESET: The socket connection was closed unexpectedly");
+      return textMessage('{"n":7}');
+    });
+    expect(await claude.structured(request())).toEqual({ ok: true, value: { n: 7 } });
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([5_000, 20_000]);
+    expect(lines.filter((l) => l.includes("retrying"))).toHaveLength(2);
+  });
+
+  test("gives up after 3 tries with an api error", async () => {
+    let calls = 0;
+    const { claude, lines } = setup(() => {
+      calls++;
+      throw status(529);
+    });
+    const result = await claude.structured(request());
+    expect(calls).toBe(3);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toEqual({ kind: "api", message: "529 some_error" });
+    expect(lines.filter((l) => l.includes('"claude request failed"'))).toHaveLength(1);
+  });
+
+  test("a 401, 400 or 404 fails at once without a retry", async () => {
+    for (const code of [400, 401, 404]) {
+      let calls = 0;
+      const { claude, sleeps } = setup(() => {
+        calls++;
+        throw status(code);
+      });
+      expect((await claude.structured(request())).ok).toBe(false);
+      expect(calls).toBe(1);
+      expect(sleeps).toEqual([]);
+    }
+  });
+
+  test("a 429 and a timeout are retried", async () => {
+    for (const thrown of [status(429), new Anthropic.APIConnectionTimeoutError()]) {
+      let calls = 0;
+      const { claude } = setup(() => {
+        calls++;
+        if (calls === 1) throw thrown;
+        return textMessage('{"n":1}');
+      });
+      expect((await claude.structured(request())).ok).toBe(true);
+      expect(calls).toBe(2);
+    }
   });
 });
 

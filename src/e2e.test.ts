@@ -85,6 +85,7 @@ const words = () => ({
     meaning: `meaning of ${w}`,
     example: `an example with ${w}`,
     from_sentence: `a sentence for ${w}`,
+    say: `a better sentence for ${w}`,
   })),
 });
 const LESSON = { items: [{ kind: "grammar", pattern: "comparative", said: "more fast", better: "faster", practice: "Say faster." }] };
@@ -227,7 +228,7 @@ describe("end to end: the whole user flow", () => {
     const issueDay = await (await h.web("/?day=2026-11-16")).text();
     expect(issueDay).toContain("more fast");
     expect(issueDay).toContain("faster");
-    expect(issueDay).toContain("Lesson");
+    expect(issueDay).toContain("Fix these first");
     const todayHtml = await (await h.web("/")).text();
     for (const w of ["lucid", "terse", "salient", "cogent", "nuance"]) expect(todayHtml).toContain(w);
 

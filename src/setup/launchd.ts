@@ -8,6 +8,7 @@ export type PlistSpec = {
   stdoutPath: string;
   stderrPath: string;
   calendar?: { hour: number; minute: number };
+  startInterval?: number;
   runAtLoad: boolean;
   keepAlive?: boolean;
   throttleInterval?: number;
@@ -37,6 +38,9 @@ export const buildPlist = (spec: PlistSpec): string => {
       `  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>${spec.calendar.hour}</integer>\n    <key>Minute</key>\n    <integer>${spec.calendar.minute}</integer>\n  </dict>`,
     );
   }
+  if (spec.startInterval !== undefined) {
+    parts.push(`  <key>StartInterval</key>\n  <integer>${spec.startInterval}</integer>`);
+  }
   parts.push(bool("RunAtLoad", spec.runAtLoad));
   if (spec.keepAlive !== undefined) parts.push(bool("KeepAlive", spec.keepAlive));
   if (spec.throttleInterval !== undefined) {
@@ -63,7 +67,7 @@ export const buildAgents = ({
 }): Agent[] => {
   const make = (
     name: string,
-    extra: Pick<PlistSpec, "calendar" | "keepAlive" | "throttleInterval">,
+    extra: Pick<PlistSpec, "calendar" | "startInterval" | "keepAlive" | "throttleInterval">,
   ): Agent => {
     const label = `local.speech-coach.${name}`;
     const xml = buildPlist({
@@ -79,7 +83,8 @@ export const buildAgents = ({
   };
   return [
     make("nightly", { calendar: { hour: 21, minute: 0 } }),
-    make("morning", { calendar: { hour: 9, minute: 0 } }),
+    // Every 10 minutes: the job itself waits for 06:00 and for the person to use the Mac, then runs once a day.
+    make("morning", { startInterval: 600 }),
     make("web", { keepAlive: true, throttleInterval: 30 }),
   ];
 };

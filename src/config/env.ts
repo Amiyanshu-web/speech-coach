@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../result";
 
-export type Env = { geminiApiKey: string; anthropicApiKey: string };
+export type Env = { geminiApiKey: string; anthropicApiKey: string; slackWebhookUrl?: string };
 
 const unquote = (value: string): string => {
   const first = value[0];
@@ -42,5 +42,6 @@ export const loadEnv = async (
   return ok({
     geminiApiKey: vars.GEMINI_API_KEY as string,
     anthropicApiKey: vars.ANTHROPIC_API_KEY as string,
+    ...(vars.SLACK_WEBHOOK_URL ? { slackWebhookUrl: vars.SLACK_WEBHOOK_URL } : {}),
   });
 };
