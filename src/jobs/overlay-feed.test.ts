@@ -305,6 +305,9 @@ const memoryFs = (files = new Map<string, string>(), over: Partial<FeedFs> = {})
       calls.push(["remove", file]);
       files.delete(file);
     },
+    chmod: (file, mode) => {
+      calls.push(["chmod", file, mode.toString(8)]);
+    },
     ...over,
   };
   return { files, calls, fs };
@@ -465,13 +468,25 @@ describe("INV-5: the feed file has mode 0600", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, "utf8")).toBe("new\n");
   });
+
+  test("a 0644 feed file with the same text becomes 0600 and the result is unchanged", () => {
+    const file = join(dir, "overlay.json");
+    writeFileSync(file, "same\n");
+    chmodSync(file, 0o644);
+    expect(writeFeedFile("same\n", file)).toEqual({ ok: true, value: "unchanged" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toBe("same\n");
+  });
 });
 
 describe("INV-11: writeFeedFile writes the file only when its content changed", () => {
   test("the same text again returns unchanged and calls neither write nor rename", () => {
     const { calls, fs } = memoryFs(new Map([[FEED_FILE, "same\n"]]));
     expect(writeFeedFile("same\n", FEED_FILE, fs, PID)).toEqual({ ok: true, value: "unchanged" });
-    expect(calls).toEqual([["read", FEED_FILE]]);
+    expect(calls).toEqual([
+      ["read", FEED_FILE],
+      ["chmod", FEED_FILE, "600"],
+    ]);
   });
 
   describe("on a real folder", () => {

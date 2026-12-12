@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGeminiClient } from "./clients/gemini";
@@ -8,6 +8,7 @@ import { openCoachDb } from "./db/coach";
 import { getSkipList } from "./db/settings";
 import { runMorning, WORDS_SCHEMA } from "./jobs/morning";
 import { runNightly } from "./jobs/nightly";
+import { type OverlayFeed, refreshOverlayFeed } from "./jobs/overlay-feed";
 import { createLogger } from "./log";
 import { LESSON_SCHEMA } from "./pipeline/lesson";
 import { TEXT_ISSUES_SCHEMA } from "./pipeline/text-analysis";
@@ -237,6 +238,85 @@ describe("end to end: the whole user flow", () => {
     expect(await search.text()).toContain("more");
     expect((await h.web("/calendar")).status).toBe(200);
     expect((await h.web("/repeats")).status).toBe(200);
+  });
+
+  describe("the overlay feed after the nightly and morning runs", () => {
+    const usesSinceNov15 = (word: string): number =>
+      (
+        coach
+          .query(
+            `SELECT COUNT(*) AS n FROM dictations_fts JOIN dictations d ON d.rowid = dictations_fts.rowid
+             WHERE dictations_fts MATCH ? AND d.day >= '2026-11-15'`,
+          )
+          .get(`"${word}"`) as { n: number }
+      ).n;
+
+    // Nightly, morning, two older words on 2026-11-15, then one refresh of the feed file.
+    const overlayFlow = async () => {
+      const h = build({ fetchQueue: fullFlowQueue({ with400: false }) });
+      const wisprBefore = snapshotNonAudio(wispr);
+      await h.nightly();
+      nowValue = MORNING;
+      expect((await h.morning()).status).toBe("ok");
+      const seed = coach.query("INSERT INTO daily_words (day, word, meaning, example, from_sentence) VALUES ('2026-11-15', ?, ?, '', '')");
+      seed.run("text", "written words");
+      seed.run("pithy", "short and full of meaning");
+      const coachBefore = coach.serialize();
+      const file = join(dir, "overlay.json");
+      const log = createLogger((l) => h.lines.push(l));
+      const refresh = () => refreshOverlayFeed({ coach, file, now: MORNING, log, offsetOf });
+      refresh();
+      const text = readFileSync(file, "utf8");
+      return { h, file, text, feed: JSON.parse(text) as OverlayFeed, refresh, wisprBefore, coachBefore };
+    };
+    const section = (feed: OverlayFeed, title: string): string[] =>
+      feed.sections.find((s) => s.title === title)?.items.map((i) => i.main) ?? [];
+
+    test("lists today's words, the unused older word and the more fast fix, and a second refresh changes nothing", async () => {
+      const { file, text, feed, refresh } = await overlayFlow();
+      expect(feed.version).toBe(1);
+      expect(feed.day).toBe("2026-11-20");
+      expect(feed.sections.map((s) => s.title)).toEqual(["Use today", "Not used yet", "Avoid"]);
+      expect(section(feed, "Use today")).toEqual(["cogent", "lucid", "nuance", "salient", "terse"]);
+      expect(section(feed, "Avoid")[0]).toBe("more fast → faster");
+
+      const mtime = statSync(file).mtimeMs;
+      refresh();
+      expect(statSync(file).mtimeMs).toBe(mtime);
+      expect(readFileSync(file, "utf8")).toBe(text);
+    });
+
+    test("INV-1 (feed half): the overlay feed and the overlay app never read, write or send audio and never open a Wispr file", async () => {
+      const { text } = await overlayFlow();
+      const needles = Object.values(ID).flatMap((id) => [markerOf(id), ...base64Variants(markerOf(id))]);
+      for (const needle of needles) expect(text.includes(needle)).toBe(false);
+      expect(text).not.toContain('"audio');
+    });
+
+    test("INV-2: Wispr's database stays read-only", async () => {
+      const { wisprBefore } = await overlayFlow();
+      expect(snapshotNonAudio(wispr)).toBe(wisprBefore);
+    });
+
+    test("INV-5: the feed file has mode 0600, because it quotes the owner's own dictated words", async () => {
+      const { file } = await overlayFlow();
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    });
+
+    test("INV-8: \"Not used yet\" never lists a word used in 2 or more dictations with day >= the day it was suggested, and no word (compared lowercased) appears twice across sections", async () => {
+      const { feed } = await overlayFlow();
+      expect(usesSinceNov15("text")).toBeGreaterThanOrEqual(2);
+      expect(usesSinceNov15("pithy")).toBe(0);
+      expect(section(feed, "Not used yet")).toContain("pithy");
+      expect(section(feed, "Not used yet")).not.toContain("text");
+      const all = feed.sections.flatMap((s) => s.items.map((i) => i.main.toLowerCase()));
+      expect(new Set(all).size).toBe(all.length);
+    });
+
+    test("INV-10: buildOverlayFeed runs only SELECT statements; the database content is unchanged after a build", async () => {
+      const { coachBefore } = await overlayFlow();
+      expect(Buffer.from(coach.serialize()).equals(Buffer.from(coachBefore))).toBe(true);
+    });
   });
 });
 

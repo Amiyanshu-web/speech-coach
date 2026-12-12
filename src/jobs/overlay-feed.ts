@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { recentFixes } from "../db/fixes";
 import { addDays, type OffsetOf, todayLocal } from "../domain/time";
 import { describeError, type Logger } from "../log";
@@ -80,6 +80,7 @@ export type FeedFs = {
   write: (file: string, text: string) => void;
   rename: (from: string, to: string) => void;
   remove: (file: string) => void;
+  chmod: (file: string, mode: number) => void;
 };
 
 export const nodeFeedFs: FeedFs = {
@@ -94,6 +95,7 @@ export const nodeFeedFs: FeedFs = {
   write: (file, text) => writeFileSync(file, text, { flag: "wx", mode: 0o600 }),
   rename: (from, to) => renameSync(from, to),
   remove: (file) => rmSync(file, { force: true }),
+  chmod: (file, mode) => chmodSync(file, mode),
 };
 
 export const writeFeedFile = (
@@ -105,7 +107,11 @@ export const writeFeedFile = (
   let temp: string | null = null;
   let renamed = false;
   try {
-    if (fs.read(file) === text) return ok("unchanged");
+    if (fs.read(file) === text) {
+      // A file left by an older version may be 0644; tighten it without rewriting.
+      fs.chmod(file, 0o600);
+      return ok("unchanged");
+    }
     temp = `${file}.${pid}.${crypto.randomUUID()}.tmp`;
     fs.write(temp, text);
     fs.rename(temp, file);
