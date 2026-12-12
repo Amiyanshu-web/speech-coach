@@ -3,7 +3,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolvePaths } from "../config/paths";
-import { BOOTSTRAP_ATTEMPTS, BOOTSTRAP_RETRY_MS, buildAgents, buildPlist, installAgents } from "./launchd";
+import { err, ok, type Result } from "../result";
+import {
+  type Agent,
+  BOOTSTRAP_ATTEMPTS,
+  BOOTSTRAP_RETRY_MS,
+  buildAgents,
+  buildPlist,
+  installAgents,
+  OVERLAY_LABEL,
+  setupAll,
+} from "./launchd";
 
 const BUN = "/opt/bun/bin/bun";
 const REPO = "/work/speech-coach";
@@ -14,6 +24,12 @@ const byLabel = (label: string) => {
   if (!agent) throw new Error(`missing agent ${label}`);
   return agent;
 };
+const CORE_LABELS = ["local.speech-coach.nightly", "local.speech-coach.morning", "local.speech-coach.web"];
+
+// INV-9 snapshot: captured from the code before the overlay agent was added. Do not regenerate.
+const NIGHTLY_XML = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>local.speech-coach.nightly</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/opt/bun/bin/bun</string>\n    <string>src/cli/nightly.ts</string>\n  </array>\n  <key>WorkingDirectory</key>\n  <string>/work/speech-coach</string>\n  <key>StandardOutPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.nightly.out.log</string>\n  <key>StandardErrorPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.nightly.err.log</string>\n  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>21</integer>\n    <key>Minute</key>\n    <integer>0</integer>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n";
+const MORNING_XML = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>local.speech-coach.morning</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/opt/bun/bin/bun</string>\n    <string>src/cli/morning.ts</string>\n  </array>\n  <key>WorkingDirectory</key>\n  <string>/work/speech-coach</string>\n  <key>StandardOutPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.morning.out.log</string>\n  <key>StandardErrorPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.morning.err.log</string>\n  <key>StartInterval</key>\n  <integer>600</integer>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n";
+const WEB_XML = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>local.speech-coach.web</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/opt/bun/bin/bun</string>\n    <string>src/cli/web.ts</string>\n  </array>\n  <key>WorkingDirectory</key>\n  <string>/work/speech-coach</string>\n  <key>StandardOutPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.web.out.log</string>\n  <key>StandardErrorPath</key>\n  <string>/home/tester/Library/Logs/speech-coach/local.speech-coach.web.err.log</string>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <true/>\n  <key>ThrottleInterval</key>\n  <integer>30</integer>\n</dict>\n</plist>\n";
 
 const base = {
   label: "local.test",
@@ -37,27 +53,40 @@ describe("buildPlist", () => {
     expect(xml).not.toContain("StartCalendarInterval");
     expect(xml).not.toContain("KeepAlive");
     expect(xml).not.toContain("ThrottleInterval");
+    expect(xml).not.toContain("LimitLoadToSessionType");
+  });
+
+  test("writes LimitLoadToSessionType after ThrottleInterval when set", () => {
+    const xml = buildPlist({ ...base, keepAlive: true, throttleInterval: 30, limitLoadToSessionType: "Aqua" });
+    expect(xml).toContain(
+      "  <key>ThrottleInterval</key>\n  <integer>30</integer>\n  <key>LimitLoadToSessionType</key>\n  <string>Aqua</string>\n</dict>",
+    );
   });
 });
 
 describe("buildAgents", () => {
-  test("returns the three labelled agents with plist paths", () => {
+  test("nightly, morning and web XML is byte-identical to the snapshot from before the overlay (INV-9)", () => {
+    const [nightly, morning, web] = agents();
+    expect(nightly?.xml).toBe(NIGHTLY_XML);
+    expect(morning?.xml).toBe(MORNING_XML);
+    expect(web?.xml).toBe(WEB_XML);
+  });
+
+  test("returns the four labelled agents, overlay last, with plist paths", () => {
     const list = agents();
-    expect(list.map((a) => a.label)).toEqual([
-      "local.speech-coach.nightly",
-      "local.speech-coach.morning",
-      "local.speech-coach.web",
-    ]);
+    expect(OVERLAY_LABEL).toBe("local.speech-coach.overlay");
+    expect(list.map((a) => a.label)).toEqual([...CORE_LABELS, OVERLAY_LABEL]);
     for (const a of list) expect(a.path).toBe(`${paths.launchAgentsDir}/${a.label}.plist`);
   });
 
-  test("each plist has bunPath, CLI arg per agent, WorkingDirectory and log paths", () => {
+  test("each core plist has bunPath, CLI arg per agent, WorkingDirectory and log paths", () => {
     const cli = {
       "local.speech-coach.nightly": "src/cli/nightly.ts",
       "local.speech-coach.morning": "src/cli/morning.ts",
       "local.speech-coach.web": "src/cli/web.ts",
     };
-    for (const a of agents()) {
+    for (const label of CORE_LABELS) {
+      const a = byLabel(label);
       expect(a.xml).toContain(`<string>${BUN}</string>`);
       expect(a.xml).toContain(`<string>${cli[a.label as keyof typeof cli]}</string>`);
       expect(a.xml).toContain(`<string>${REPO}</string>`);
@@ -84,8 +113,36 @@ describe("buildAgents", () => {
     expect(byLabel("local.speech-coach.nightly").xml).not.toContain("StartInterval</key>");
   });
 
-  test("RunAtLoad is true for all three", () => {
-    for (const a of agents()) expect(a.xml).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
+  test("RunAtLoad is true for all four", () => {
+    const list = agents();
+    expect(list).toHaveLength(4);
+    for (const a of list) expect(a.xml).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
+  });
+
+  test("overlay runs the built binary with feed and hidden-flag paths, kept alive in the Aqua session", () => {
+    const overlay = byLabel(OVERLAY_LABEL);
+    expect(overlay.path).toBe(`${paths.launchAgentsDir}/${OVERLAY_LABEL}.plist`);
+    expect(overlay.xml).toBe(
+      buildPlist({
+        label: OVERLAY_LABEL,
+        programArguments: [paths.overlayBin, paths.overlayFeed, paths.overlayHidden],
+        workingDirectory: paths.dataDir,
+        stdoutPath: `${paths.logDir}/${OVERLAY_LABEL}.out.log`,
+        stderrPath: `${paths.logDir}/${OVERLAY_LABEL}.err.log`,
+        runAtLoad: true,
+        keepAlive: true,
+        throttleInterval: 30,
+        limitLoadToSessionType: "Aqua",
+      }),
+    );
+    expect(overlay.xml).toMatch(
+      new RegExp(
+        `<key>ProgramArguments</key>\\s*<array>\\s*<string>${paths.overlayBin}</string>\\s*<string>${paths.overlayFeed}</string>\\s*<string>${paths.overlayHidden}</string>\\s*</array>`,
+      ),
+    );
+    expect(overlay.xml).toMatch(/<key>LimitLoadToSessionType<\/key>\s*<string>Aqua<\/string>/);
+    expect(overlay.xml).not.toContain(BUN);
+    expect(overlay.xml).not.toContain(REPO);
   });
 
   test("web has KeepAlive and ThrottleInterval 30, others have neither", () => {
@@ -96,6 +153,7 @@ describe("buildAgents", () => {
     for (const label of ["local.speech-coach.nightly", "local.speech-coach.morning"]) {
       expect(byLabel(label).xml).not.toContain("KeepAlive");
     }
+    for (const label of CORE_LABELS) expect(byLabel(label).xml).not.toContain("LimitLoadToSessionType");
   });
 
   test("a repo path with & is XML-escaped", () => {
@@ -107,10 +165,12 @@ describe("buildAgents", () => {
 const plutil = Bun.spawnSync(["which", "plutil"]).exitCode === 0;
 
 describe("plutil -lint", () => {
-  test.skipIf(!plutil)("every generated plist is valid", () => {
+  test.skipIf(!plutil)("all four generated plists are valid", () => {
     const dir = mkdtempSync(join(tmpdir(), "launchd-test-"));
     try {
-      for (const a of buildAgents({ bunPath: BUN, repoDir: "/Users/a&b/repo", paths })) {
+      const list = buildAgents({ bunPath: BUN, repoDir: "/Users/a&b/repo", paths });
+      expect(list.map((a) => a.label)).toEqual([...CORE_LABELS, OVERLAY_LABEL]);
+      for (const a of list) {
         const file = join(dir, `${a.label}.plist`);
         writeFileSync(file, a.xml);
         const res = Bun.spawnSync(["plutil", "-lint", file]);
@@ -152,7 +212,7 @@ const harness = (runStatus: (args: string[]) => number = () => 0) => {
 };
 
 describe("installAgents", () => {
-  test("makes the log dir, writes 3 plists, bootstraps each", () => {
+  test("makes the log dir, writes 4 plists, bootstraps each", () => {
     const h = harness();
     const result = installAgents({ agents: agents(), logDir: paths.logDir, uid: 501, ...h.deps });
     expect(result.ok).toBe(true);
@@ -160,7 +220,7 @@ describe("installAgents", () => {
     expect(h.writes.map((w) => w.path)).toEqual(agents().map((a) => a.path));
     expect(h.writes.every((w) => w.path.startsWith(paths.launchAgentsDir))).toBe(true);
     const bootstraps = h.runs.filter((r) => r.args[0] === "bootstrap");
-    expect(bootstraps).toHaveLength(3);
+    expect(bootstraps).toHaveLength(4);
     for (const [i, a] of agents().entries()) {
       expect(bootstraps[i]).toEqual({ command: "launchctl", args: ["bootstrap", "gui/501", a.path] });
     }
@@ -184,7 +244,7 @@ describe("installAgents", () => {
     const h = harness((args) => (args[0] === "bootout" ? 3 : 0));
     const result = installAgents({ agents: agents(), logDir: paths.logDir, uid: 501, ...h.deps });
     expect(result.ok).toBe(true);
-    expect(h.runs.filter((r) => r.args[0] === "bootstrap")).toHaveLength(3);
+    expect(h.runs.filter((r) => r.args[0] === "bootstrap")).toHaveLength(4);
   });
 
   test("a bootstrap that always fails returns err after 5 attempts on the first agent", () => {
@@ -202,7 +262,7 @@ describe("installAgents", () => {
     const h = harness((args) => (args[0] === "bootstrap" && failures-- > 0 ? 5 : 0));
     const result = installAgents({ agents: agents(), logDir: paths.logDir, uid: 501, ...h.deps });
     expect(result.ok).toBe(true);
-    expect(h.runs.filter((r) => r.args[0] === "bootstrap")).toHaveLength(5);
+    expect(h.runs.filter((r) => r.args[0] === "bootstrap")).toHaveLength(6);
     expect(h.sleeps).toEqual([BOOTSTRAP_RETRY_MS, BOOTSTRAP_RETRY_MS]);
   });
 
@@ -238,5 +298,65 @@ describe("installAgents", () => {
       expect(result.error).toContain("x".repeat(300));
       expect(result.error).not.toContain("x".repeat(301));
     }
+  });
+});
+
+const setupHarness = ({
+  installFails = () => undefined,
+  buildResult = ok(undefined),
+}: {
+  installFails?: (labels: string[]) => string | undefined;
+  buildResult?: Result<void>;
+} = {}) => {
+  const calls: string[][] = [];
+  return {
+    calls,
+    deps: {
+      agents: agents(),
+      install: (list: Agent[]): Result<void> => {
+        const labels = list.map((a) => a.label);
+        calls.push(["install", ...labels]);
+        const failure = installFails(labels);
+        return failure ? err(failure) : ok(undefined);
+      },
+      buildOverlay: (): Result<void> => {
+        calls.push(["build"]);
+        return buildResult;
+      },
+    },
+  };
+};
+
+describe("setupAll", () => {
+  test("installs the three core agents, then builds, then installs the overlay, and returns 4", () => {
+    const h = setupHarness();
+    const result = setupAll(h.deps);
+    expect(result).toEqual(ok(4));
+    expect(h.calls).toEqual([["install", ...CORE_LABELS], ["build"], ["install", OVERLAY_LABEL]]);
+  });
+
+  test("a failing core install returns its err and never builds or installs the overlay", () => {
+    const h = setupHarness({ installFails: (labels) => (labels.includes("local.speech-coach.web") ? "core boom" : undefined) });
+    const result = setupAll(h.deps);
+    expect(result).toEqual(err("core boom"));
+    expect(h.calls).toEqual([["install", ...CORE_LABELS]]);
+  });
+
+  test("a failing build keeps the core installed, installs no overlay, and says so", () => {
+    const h = setupHarness({ buildResult: err("overlay build failed: status 1") });
+    const result = setupAll(h.deps);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("overlay build failed: status 1");
+      expect(result.error).toContain("the nightly, morning and web launch agents are installed; the overlay is not");
+    }
+    expect(h.calls).toEqual([["install", ...CORE_LABELS], ["build"]]);
+  });
+
+  test("a failing overlay install returns its err after the core install and the build", () => {
+    const h = setupHarness({ installFails: (labels) => (labels.includes(OVERLAY_LABEL) ? "overlay boom" : undefined) });
+    const result = setupAll(h.deps);
+    expect(result).toEqual(err("overlay boom"));
+    expect(h.calls).toEqual([["install", ...CORE_LABELS], ["build"], ["install", OVERLAY_LABEL]]);
   });
 });

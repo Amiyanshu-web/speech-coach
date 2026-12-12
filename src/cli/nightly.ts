@@ -6,6 +6,7 @@ import { resolvePaths } from "../config/paths";
 import { openCoachDb } from "../db/coach";
 import { getClaudeModel, getGeminiModels } from "../db/settings";
 import { runNightly } from "../jobs/nightly";
+import { refreshOverlayFeed } from "../jobs/overlay-feed";
 import { recordFailedStart } from "../jobs/runs";
 import { createLogger } from "../log";
 import { notify } from "../notify";
@@ -50,6 +51,7 @@ const main = async (): Promise<number> => {
     log.info("nightly run finished", { status: result.status });
     return result.status === "failed" ? 1 : 0;
   } finally {
+    refreshOverlayFeed({ coach, file: paths.overlayFeed, now: new Date(), log });
     coach.close();
   }
 };

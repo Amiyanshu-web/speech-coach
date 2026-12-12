@@ -11,6 +11,9 @@ describe("resolvePaths", () => {
       logDir: "/h/Library/Logs/speech-coach",
       launchAgentsDir: "/h/Library/LaunchAgents",
       wisprDb: "/h/Library/Application Support/Wispr Flow/flow.sqlite",
+      overlayFeed: "/h/.local/share/speech-coach/overlay.json",
+      overlayHidden: "/h/.local/share/speech-coach/overlay-hidden",
+      overlayBin: "/h/.local/share/speech-coach/bin/speech-coach-overlay",
     });
   });
 });

@@ -38,6 +38,34 @@ the keyboard or mouse in the last 5 minutes. This keeps it out of the short back
 does while the lid is closed. A failed morning run is tried again 10 minutes later, up to 3 times.
 Each Claude request has a 10-minute limit and is tried 3 times when the connection drops.
 
+## The overlay
+
+A small see-through note floats above every window, on every Space, including full-screen Google
+Meet. It never takes a click or keyboard focus. Clicks go to the window under it.
+
+When you share your screen in Meet, share a tab or one window, not the whole screen. The overlay
+asks macOS to keep it out of screen capture, but on macOS 15 and later Chrome and Meet may ignore
+that. So with a whole-screen share, others can see it.
+
+It shows up to three lists:
+
+| List | What you see |
+|---|---|
+| **Use today** | Today's 5 new words, each with a short meaning. |
+| **Not used yet** | Up to 5 words from the last 30 days that you have used fewer than 2 times. |
+| **Avoid** | Your top 3 mistakes from the last 7 days, as what you said → the better version. |
+
+An empty list is not shown. Between midnight and the first morning run, "Use today" is empty and
+yesterday's words show under "Not used yet".
+
+Press `Ctrl + Option + S` in any app to hide the overlay. It stays hidden after updates, restarts
+and logins, until you press `Ctrl + Option + S` again.
+
+If VoiceOver is on, `Ctrl + Option` is the VoiceOver key, so VoiceOver may take the shortcut first.
+
+"Not used yet" updates only after the 21:00 night job imports your dictations. A word you use this
+afternoon stays on the list until then.
+
 ## Tech stack
 
 - **Runtime:** [Bun](https://bun.sh) 1.4 or later, with TypeScript in strict mode.
@@ -48,8 +76,11 @@ Each Claude request has a 10-minute limit and is tried 3 times when the connecti
   Claude Opus, and you can change it in Settings.
 - **Pronunciation:** the Gemini API, which works on the free tier. The Claude API does not accept
   audio, so Gemini handles the recordings.
-- **Scheduling:** macOS `launchd`, which runs the night job, the morning job and the website.
-- **Tests:** `bun test`, with about 630 tests that use fake Claude, fake Gemini and a fake Wispr
+- **Scheduling:** macOS `launchd`, which runs the night job, the morning job, the website and the
+  overlay.
+- **Overlay:** one Swift file in `overlay/`, built with `swiftc` from the Xcode Command Line Tools.
+  There is no Xcode project.
+- **Tests:** `bun test`, with about 770 tests that use fake Claude, fake Gemini and a fake Wispr
   database. No test calls a paid API.
 
 The only runtime dependency is the Anthropic SDK.
@@ -59,6 +90,7 @@ The only runtime dependency is the Anthropic SDK.
 - A Mac. The app uses `launchd`, `osascript` notifications and Wispr Flow's Mac database path.
 - [Wispr Flow](https://wisprflow.ai) for desktop, signed in and used for dictation.
 - [Bun](https://bun.sh) 1.4 or later.
+- The Xcode Command Line Tools, to build the overlay. Install them with `xcode-select --install`.
 - An **Anthropic API key**, from <https://console.anthropic.com>. This one is paid: every night's
   text analysis and every morning's words use your Anthropic credits.
 - A **Gemini API key**, from <https://aistudio.google.com/apikey>. The free tier is enough.
@@ -135,7 +167,7 @@ Mac that runs Speech Coach.
 ### Check that it works
 
 ```sh
-bun run check      # type check + all tests
+bun run check      # type check, Swift type check + all tests
 bun run web        # start the website by hand, then open http://127.0.0.1:4777
                    # SPEECH_COACH_PORT=4790 bun run web  uses another port, for example beside the live site
 ```
@@ -146,26 +178,33 @@ bun run web        # start the website by hand, then open http://127.0.0.1:4777
 bun run setup:launchd
 ```
 
-This writes three files to `~/Library/LaunchAgents/` and loads them:
+This writes four files to `~/Library/LaunchAgents/` and loads them. It also builds the overlay app
+into `~/.local/share/speech-coach/bin/`. The build needs the Xcode Command Line Tools
+(`xcode-select --install`). If the build fails, the other three jobs are still installed and the
+overlay is not.
 
 | Agent | When it runs |
 |---|---|
 | `local.speech-coach.nightly` | 21:00, and at login if it missed a run |
 | `local.speech-coach.morning` | Every 10 minutes; runs once a day after 06:00 when you use the Mac |
 | `local.speech-coach.web` | All the time, at <http://127.0.0.1:4777> |
+| `local.speech-coach.overlay` | All the time, while you are logged in |
 
 The first night job reads all your past Wispr history, so it can take 20 to 30 minutes.
 
 If you move the repo folder or reinstall Bun, run `bun run setup:launchd` again. The agent files
-hold the full paths.
+hold the full paths. Run it again too after you change `overlay/SpeechCoachOverlay.swift`, to
+rebuild the overlay.
 
 ### Stop or remove it
 
 ```sh
-for a in nightly morning web; do
+for a in nightly morning web overlay; do
   launchctl bootout gui/$(id -u)/local.speech-coach.$a
   rm ~/Library/LaunchAgents/local.speech-coach.$a.plist
 done
+rm -r ~/.local/share/speech-coach/bin
+rm -f ~/.local/share/speech-coach/overlay.json ~/.local/share/speech-coach/overlay-hidden
 ```
 
 To delete your coaching history as well, remove `~/.local/share/speech-coach/`.
@@ -176,6 +215,9 @@ To delete your coaching history as well, remove `~/.local/share/speech-coach/`.
 |---|---|
 | API keys and the optional Slack webhook URL | `~/.config/speech-coach/env` |
 | Your coaching data (dictation text, mistakes, lessons, words, settings, run history) | `~/.local/share/speech-coach/coach.sqlite` |
+| What the overlay shows, rewritten by the night and morning jobs | `~/.local/share/speech-coach/overlay.json` |
+| Whether the overlay is hidden (the file exists only while it is hidden) | `~/.local/share/speech-coach/overlay-hidden` |
+| The built overlay app | `~/.local/share/speech-coach/bin/speech-coach-overlay` |
 | Logs | `~/Library/Logs/speech-coach/` |
 | Recordings | Not stored by Speech Coach. The website plays them straight from Wispr's database. |
 
@@ -187,6 +229,7 @@ To back up your history, copy `coach.sqlite`.
 speech-coach/
 ├── package.json        scripts: nightly, morning, web, setup:launchd, check
 ├── LICENSE             MIT
+├── overlay/            the overlay app: one Swift file, built by setup:launchd
 └── src/
     ├── cli/            entry points that launchd starts. They only connect the real parts.
     ├── jobs/           one night run and one morning run, the Slack message, the lock and the run history
@@ -217,7 +260,7 @@ Coding rules the code follows:
 
 | Command | What it does |
 |---|---|
-| `bun run check` | Type check and run all tests |
+| `bun run check` | Type check, type check the Swift overlay, and run all tests |
 | `bun run web` | Start the website by hand |
 | `bun run nightly` | Run the night job now (uses your API credits) |
 | `bun run morning` | Run the morning job now (uses your API credits) |

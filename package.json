@@ -8,7 +8,8 @@
     "web": "bun src/cli/web.ts",
     "setup:launchd": "bun src/cli/setup-launchd.ts",
     "typecheck": "bunx tsc --noEmit",
-    "check": "bunx tsc --noEmit && bun test"
+    "check:swift": "xcrun swiftc -swift-version 5 -typecheck overlay/SpeechCoachOverlay.swift",
+    "check": "bunx tsc --noEmit && bun run check:swift && bun test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0"
