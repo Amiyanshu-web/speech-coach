@@ -6,6 +6,9 @@ export type Paths = {
   logDir: string;
   launchAgentsDir: string;
   wisprDb: string;
+  overlayFeed: string;
+  overlayHidden: string;
+  overlayBin: string;
 };
 
 export const resolvePaths = (home: string): Paths => {
@@ -18,5 +21,8 @@ export const resolvePaths = (home: string): Paths => {
     logDir: `${home}/Library/Logs/speech-coach`,
     launchAgentsDir: `${home}/Library/LaunchAgents`,
     wisprDb: `${home}/Library/Application Support/Wispr Flow/flow.sqlite`,
+    overlayFeed: `${dataDir}/overlay.json`,
+    overlayHidden: `${dataDir}/overlay-hidden`,
+    overlayBin: `${dataDir}/bin/speech-coach-overlay`,
   };
 };
