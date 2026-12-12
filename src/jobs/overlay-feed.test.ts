@@ -1,10 +1,21 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { openCoachDb } from "../db/coach";
 import { addDays } from "../domain/time";
-import { buildOverlayFeed, MAX_FTS_QUERIES, type OverlayFeed, serializeFeed } from "./overlay-feed";
+import { createLogger } from "../log";
+import {
+  buildOverlayFeed,
+  type FeedFs,
+  MAX_FTS_QUERIES,
+  nodeFeedFs,
+  type OverlayFeed,
+  refreshOverlayFeed,
+  serializeFeed,
+  writeFeedFile,
+} from "./overlay-feed";
 
 const TODAY = "2026-12-12";
 
@@ -265,5 +276,318 @@ describe("INV-1: the feed reads only coach.sqlite word, issue and dictation tabl
     const text = serializeFeed(build());
     expect(JSON.parse(text).sections.length).toBe(3);
     expect(text).not.toContain("audio");
+  });
+});
+
+type FsCall = string[];
+
+// An in-memory FeedFs with the real contract: "wx" write fails on an existing file, remove ignores a missing one.
+const memoryFs = (files = new Map<string, string>(), over: Partial<FeedFs> = {}) => {
+  const calls: FsCall[] = [];
+  const fs: FeedFs = {
+    read: (file) => {
+      calls.push(["read", file]);
+      return files.get(file) ?? null;
+    },
+    write: (file, text) => {
+      calls.push(["write", file, text]);
+      if (files.has(file)) throw new Error(`EEXIST: ${file}`);
+      files.set(file, text);
+    },
+    rename: (from, to) => {
+      calls.push(["rename", from, to]);
+      const text = files.get(from);
+      if (text === undefined) throw new Error(`ENOENT: ${from}`);
+      files.set(to, text);
+      files.delete(from);
+    },
+    remove: (file) => {
+      calls.push(["remove", file]);
+      files.delete(file);
+    },
+    ...over,
+  };
+  return { files, calls, fs };
+};
+
+const FEED_FILE = "/data/overlay.json";
+const PID = 4242;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const tempPattern = (file: string, pid: number) =>
+  new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\.${pid}\\.${UUID}\\.tmp$`);
+const writtenTemps = (calls: FsCall[]): string[] => calls.filter((c) => c[0] === "write").map((c) => c[1] ?? "");
+
+let dir: string;
+const withTmpDir = () => {
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "overlay-feed-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+};
+const tmpLeft = (): string[] => readdirSync(dir).filter((f) => f.endsWith(".tmp"));
+
+describe("INV-4: writeFeedFile replaces the feed only by renaming a unique temp file from the same folder", () => {
+  test("writes <file>.<pid>.<uuid>.tmp in the same folder, renames it over the file, and returns written", () => {
+    const { files, calls, fs } = memoryFs();
+    expect(writeFeedFile("A\n", FEED_FILE, fs, PID)).toEqual({ ok: true, value: "written" });
+    const [temp] = writtenTemps(calls);
+    expect(temp).toMatch(tempPattern(FEED_FILE, PID));
+    expect(dirname(temp ?? "")).toBe(dirname(FEED_FILE));
+    expect(calls).toEqual([
+      ["read", FEED_FILE],
+      ["write", temp ?? "", "A\n"],
+      ["rename", temp ?? "", FEED_FILE],
+    ]);
+    expect([...files]).toEqual([[FEED_FILE, "A\n"]]);
+  });
+
+  test("two writes from the same pid use different temp names", () => {
+    const { calls, fs } = memoryFs();
+    writeFeedFile("A\n", FEED_FILE, fs, PID);
+    writeFeedFile("B\n", FEED_FILE, fs, PID);
+    const temps = writtenTemps(calls);
+    expect(temps.length).toBe(2);
+    expect(new Set(temps).size).toBe(2);
+  });
+
+  test("two interleaved writers each leave a complete file and no temp file", () => {
+    const inner: { result?: unknown } = {};
+    const mem = memoryFs();
+    const realRename = mem.fs.rename;
+    let first = true;
+    mem.fs.rename = (from, to) => {
+      if (first) {
+        first = false;
+        inner.result = writeFeedFile("B\n".repeat(50), FEED_FILE, mem.fs, PID);
+        expect(mem.files.get(FEED_FILE)).toBe("B\n".repeat(50));
+      }
+      realRename(from, to);
+    };
+    expect(writeFeedFile("A\n".repeat(50), FEED_FILE, mem.fs, PID)).toEqual({ ok: true, value: "written" });
+    expect(inner.result).toEqual({ ok: true, value: "written" });
+    const temps = writtenTemps(mem.calls);
+    expect(temps.length).toBe(2);
+    expect(new Set(temps).size).toBe(2);
+    expect([...mem.files]).toEqual([[FEED_FILE, "A\n".repeat(50)]]);
+  });
+
+  test("a failing write returns err with the error text and removes the temp file", () => {
+    const { files, calls, fs } = memoryFs(new Map([[FEED_FILE, "old\n"]]), {
+      write: (file, text) => {
+        calls.push(["write", file, text]);
+        throw new Error("disk full");
+      },
+    });
+    const r = writeFeedFile("new\n", FEED_FILE, fs, PID);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("disk full");
+    const [temp] = writtenTemps(calls);
+    expect(calls).toContainEqual(["remove", temp ?? ""]);
+    expect(calls.some((c) => c[0] === "rename")).toBe(false);
+    expect([...files]).toEqual([[FEED_FILE, "old\n"]]);
+  });
+
+  test("a failing rename returns err, removes the temp file and keeps the old file", () => {
+    const { files, calls, fs } = memoryFs(new Map([[FEED_FILE, "old\n"]]), {
+      rename: (from, to) => {
+        calls.push(["rename", from, to]);
+        throw new Error("rename refused");
+      },
+    });
+    const r = writeFeedFile("new\n", FEED_FILE, fs, PID);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("rename refused");
+    const [temp] = writtenTemps(calls);
+    expect(calls.at(-1)).toEqual(["remove", temp ?? ""]);
+    expect([...files]).toEqual([[FEED_FILE, "old\n"]]);
+  });
+
+  describe("on a real folder", () => {
+    withTmpDir();
+
+    test("a write that fails after creating the temp leaves no *.tmp file", () => {
+      const file = join(dir, "overlay.json");
+      let wrote = false;
+      const fs: FeedFs = {
+        ...nodeFeedFs,
+        write: (f, t) => {
+          nodeFeedFs.write(f, t);
+          wrote = true;
+          throw new Error("disk full");
+        },
+      };
+      expect(writeFeedFile("new\n", file, fs).ok).toBe(false);
+      expect(wrote).toBe(true);
+      expect(tmpLeft()).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    test("a failing rename leaves no *.tmp file and the old content in place", () => {
+      const file = join(dir, "overlay.json");
+      writeFileSync(file, "old\n");
+      let renamed = false;
+      const fs: FeedFs = {
+        ...nodeFeedFs,
+        rename: () => {
+          renamed = true;
+          throw new Error("rename refused");
+        },
+      };
+      expect(writeFeedFile("new\n", file, fs).ok).toBe(false);
+      expect(renamed).toBe(true);
+      expect(tmpLeft()).toEqual([]);
+      expect(readFileSync(file, "utf8")).toBe("old\n");
+    });
+
+    test("a successful write leaves only the feed file", () => {
+      const file = join(dir, "overlay.json");
+      expect(writeFeedFile("new\n", file)).toEqual({ ok: true, value: "written" });
+      expect(readdirSync(dir)).toEqual(["overlay.json"]);
+      expect(readFileSync(file, "utf8")).toBe("new\n");
+    });
+  });
+});
+
+describe("INV-5: the feed file has mode 0600", () => {
+  withTmpDir();
+
+  test("a new feed file has mode 0600", () => {
+    const file = join(dir, "overlay.json");
+    expect(writeFeedFile("new\n", file)).toEqual({ ok: true, value: "written" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  test("a 0644 feed file from before is replaced by a 0600 one", () => {
+    const file = join(dir, "overlay.json");
+    writeFileSync(file, "old\n");
+    chmodSync(file, 0o644);
+    expect(writeFeedFile("new\n", file)).toEqual({ ok: true, value: "written" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toBe("new\n");
+  });
+});
+
+describe("INV-11: writeFeedFile writes the file only when its content changed", () => {
+  test("the same text again returns unchanged and calls neither write nor rename", () => {
+    const { calls, fs } = memoryFs(new Map([[FEED_FILE, "same\n"]]));
+    expect(writeFeedFile("same\n", FEED_FILE, fs, PID)).toEqual({ ok: true, value: "unchanged" });
+    expect(calls).toEqual([["read", FEED_FILE]]);
+  });
+
+  describe("on a real folder", () => {
+    withTmpDir();
+
+    test("a second write of the same text returns unchanged and leaves the file's inode and mtime alone", () => {
+      const file = join(dir, "overlay.json");
+      expect(writeFeedFile("same\n", file)).toEqual({ ok: true, value: "written" });
+      const before = statSync(file);
+      expect(writeFeedFile("same\n", file)).toEqual({ ok: true, value: "unchanged" });
+      const after = statSync(file);
+      expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+    });
+  });
+});
+
+describe("nodeFeedFs", () => {
+  withTmpDir();
+
+  test("read returns null for a missing file and the text for an existing one", () => {
+    const file = join(dir, "f.json");
+    expect(nodeFeedFs.read(file)).toBeNull();
+    writeFileSync(file, "text\n");
+    expect(nodeFeedFs.read(file)).toBe("text\n");
+  });
+
+  test("write creates the file with mode 0600 and refuses to overwrite an existing file", () => {
+    const file = join(dir, "f.tmp");
+    nodeFeedFs.write(file, "one\n");
+    expect(readdirSync(dir)).toEqual(["f.tmp"]);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(() => nodeFeedFs.write(file, "two\n")).toThrow();
+    expect(readFileSync(file, "utf8")).toBe("one\n");
+  });
+
+  test("rename moves the file and remove ignores a missing file", () => {
+    const from = join(dir, "a.tmp");
+    const to = join(dir, "b.json");
+    writeFileSync(from, "x\n");
+    nodeFeedFs.rename(from, to);
+    expect(readdirSync(dir)).toEqual(["b.json"]);
+    nodeFeedFs.remove(to);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(() => nodeFeedFs.remove(to)).not.toThrow();
+  });
+});
+
+describe("INV-3: refreshOverlayFeed never throws and returns void", () => {
+  // 05:00 UTC on 13 Dec is 19:00 on 12 Dec at UTC-10 (getTimezoneOffset 600).
+  const NOW = new Date("2026-12-13T05:00:00.000Z");
+  const offsetOf = () => 600;
+  const capture = () => {
+    const lines: string[] = [];
+    return { lines, log: createLogger((line) => lines.push(line), () => new Date(0)) };
+  };
+  const seed = () => {
+    addWord(TODAY, "terse");
+    addWord(addDays(TODAY, -1), "succinct");
+    addIssue(addDictation(TODAY), TODAY, "few days", "a few days", "article:few");
+  };
+  const expectOneWarn = (lines: string[]) => {
+    expect(lines.length).toBe(1);
+    const line = JSON.parse(lines[0] ?? "{}") as Record<string, unknown>;
+    expect(line.level).toBe("warn");
+    expect(line.message).toBe("overlay feed not updated");
+    expect(typeof line.error).toBe("string");
+    expect((line.error as string).length).toBeGreaterThan(0);
+    expect((line.error as string).length).toBeLessThanOrEqual(300);
+    return line;
+  };
+
+  test("on success writes serializeFeed(buildOverlayFeed(coach, todayLocal(now, offsetOf))) and logs nothing", () => {
+    seed();
+    const { files, fs } = memoryFs();
+    const { lines, log } = capture();
+    const result: void = refreshOverlayFeed({ coach: db, file: FEED_FILE, now: NOW, log, offsetOf, fs });
+    expect(result).toBeUndefined();
+    expect(files.get(FEED_FILE)).toBe(serializeFeed(buildOverlayFeed(db, TODAY)));
+    expect(JSON.parse(files.get(FEED_FILE) ?? "{}").day).toBe(TODAY);
+    expect(lines).toEqual([]);
+  });
+
+  test("a closed database logs one warn line and does not throw", () => {
+    const r = openCoachDb(":memory:");
+    if (!r.ok) throw new Error(r.error);
+    const closed = r.value;
+    closed.close();
+    const { files, calls, fs } = memoryFs();
+    const { lines, log } = capture();
+    expect(() => refreshOverlayFeed({ coach: closed, file: FEED_FILE, now: NOW, log, offsetOf, fs })).not.toThrow();
+    expectOneWarn(lines);
+    expect(calls.some((c) => c[0] === "write" || c[0] === "rename")).toBe(false);
+    expect(files.size).toBe(0);
+  });
+
+  test("an fs whose write throws a long error logs one warn line cut to 300 chars and does not throw", () => {
+    seed();
+    const { fs } = memoryFs(new Map(), {
+      write: () => {
+        throw new Error(`disk full ${"x".repeat(1000)}`);
+      },
+    });
+    const { lines, log } = capture();
+    expect(() => refreshOverlayFeed({ coach: db, file: FEED_FILE, now: NOW, log, offsetOf, fs })).not.toThrow();
+    expect(expectOneWarn(lines).error).toContain("disk full");
+  });
+
+  test("an fs whose read throws logs one warn line and does not throw", () => {
+    seed();
+    const { fs } = memoryFs(new Map(), {
+      read: () => {
+        throw new Error("permission denied");
+      },
+    });
+    const { lines, log } = capture();
+    expect(() => refreshOverlayFeed({ coach: db, file: FEED_FILE, now: NOW, log, offsetOf, fs })).not.toThrow();
+    expect(expectOneWarn(lines).error).toContain("permission denied");
   });
 });
