@@ -12,6 +12,7 @@ export type PlistSpec = {
   runAtLoad: boolean;
   keepAlive?: boolean;
   throttleInterval?: number;
+  limitLoadToSessionType?: string;
 };
 
 export type Agent = { label: string; path: string; xml: string };
@@ -46,6 +47,9 @@ export const buildPlist = (spec: PlistSpec): string => {
   if (spec.throttleInterval !== undefined) {
     parts.push(`  <key>ThrottleInterval</key>\n  <integer>${spec.throttleInterval}</integer>`);
   }
+  if (spec.limitLoadToSessionType !== undefined) {
+    parts.push(str("LimitLoadToSessionType", spec.limitLoadToSessionType));
+  }
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -67,13 +71,14 @@ export const buildAgents = ({
 }): Agent[] => {
   const make = (
     name: string,
-    extra: Pick<PlistSpec, "calendar" | "startInterval" | "keepAlive" | "throttleInterval">,
+    extra: Pick<PlistSpec, "calendar" | "startInterval" | "keepAlive" | "throttleInterval" | "limitLoadToSessionType">,
+    override: Partial<Pick<PlistSpec, "programArguments" | "workingDirectory">> = {},
   ): Agent => {
     const label = `local.speech-coach.${name}`;
     const xml = buildPlist({
       label,
-      programArguments: [bunPath, `src/cli/${name}.ts`],
-      workingDirectory: repoDir,
+      programArguments: override.programArguments ?? [bunPath, `src/cli/${name}.ts`],
+      workingDirectory: override.workingDirectory ?? repoDir,
       stdoutPath: `${paths.logDir}/${label}.out.log`,
       stderrPath: `${paths.logDir}/${label}.err.log`,
       runAtLoad: true,
@@ -86,7 +91,37 @@ export const buildAgents = ({
     // Every 10 minutes: the job itself waits for 06:00 and for the person to use the Mac, then runs once a day.
     make("morning", { startInterval: 600 }),
     make("web", { keepAlive: true, throttleInterval: 30 }),
+    make(
+      "overlay",
+      { keepAlive: true, throttleInterval: 30, limitLoadToSessionType: "Aqua" },
+      { programArguments: [paths.overlayBin, paths.overlayFeed, paths.overlayHidden], workingDirectory: paths.dataDir },
+    ),
   ];
+};
+
+export const OVERLAY_LABEL = "local.speech-coach.overlay";
+
+// Core agents first, so a failed overlay build never blocks the nightly, morning and web jobs.
+export const setupAll = ({
+  agents,
+  buildOverlay,
+  install,
+}: {
+  agents: Agent[];
+  buildOverlay: () => Result<void>;
+  install: (agents: Agent[]) => Result<void>;
+}): Result<number> => {
+  const core = agents.filter((a) => a.label !== OVERLAY_LABEL);
+  const overlay = agents.filter((a) => a.label === OVERLAY_LABEL);
+  const coreResult = install(core);
+  if (!coreResult.ok) return coreResult;
+  const built = buildOverlay();
+  if (!built.ok) {
+    return err(`${built.error}\nthe nightly, morning and web launch agents are installed; the overlay is not`);
+  }
+  const overlayResult = install(overlay);
+  if (!overlayResult.ok) return overlayResult;
+  return ok(core.length + overlay.length);
 };
 
 export type InstallDeps = {

@@ -1,0 +1,72 @@
+import type { Database } from "bun:sqlite";
+import { recentFixes } from "../db/fixes";
+import { addDays } from "../domain/time";
+import { clip } from "./digest";
+
+export type OverlayItem = { main: string; note: string };
+export type OverlaySection = { title: string; items: OverlayItem[] };
+export type OverlayFeed = { version: 1; day: string; sections: OverlaySection[] };
+
+export const MAX_FTS_QUERIES = 150;
+const NOTE_WORDS = 8;
+const FIX_WORDS = 6;
+const UNUSED_LIMIT = 5;
+const UNUSED_DAYS = 30;
+const AVOID_DAYS = 7;
+const AVOID_LIMIT = 3;
+
+type WordRow = { day: string; word: string; meaning: string };
+
+// An FTS5 phrase: wrapped in quotes, inner quotes doubled, so operators and hyphens match as text.
+const ftsPhrase = (word: string): string => `"${word.replaceAll('"', '""')}"`;
+
+const usesSince = (coach: Database, word: string, day: string): number =>
+  (
+    coach
+      .query(
+        `SELECT COUNT(*) AS n FROM dictations_fts JOIN dictations d ON d.rowid = dictations_fts.rowid
+         WHERE dictations_fts MATCH ? AND d.day >= ?`,
+      )
+      .get(ftsPhrase(word), day) as { n: number }
+  ).n;
+
+const useToday = (coach: Database, today: string): WordRow[] =>
+  coach.query("SELECT day, word, meaning FROM daily_words WHERE day = ? ORDER BY word").all(today) as WordRow[];
+
+// Older words used in fewer than 2 dictations since the day they were suggested, newest day first.
+// The LIMIT caps the FTS count queries at MAX_FTS_QUERIES whatever the table holds.
+const notUsedYet = (coach: Database, today: string, taken: Set<string>): WordRow[] => {
+  const rows = coach
+    .query("SELECT day, word, meaning FROM daily_words WHERE day >= ? AND day < ? ORDER BY day DESC, word LIMIT ?")
+    .all(addDays(today, -UNUSED_DAYS), today, MAX_FTS_QUERIES) as WordRow[];
+  const seen = new Set(taken);
+  const out: WordRow[] = [];
+  for (const row of rows) {
+    const key = row.word.toLowerCase();
+    if (seen.has(key) || !/[\p{L}\p{N}]/u.test(row.word)) continue;
+    if (usesSince(coach, row.word, row.day) >= 2) continue;
+    seen.add(key);
+    out.push(row);
+    if (out.length === UNUSED_LIMIT) break;
+  }
+  return out;
+};
+
+const wordItem = (w: WordRow): OverlayItem => ({ main: w.word, note: clip(w.meaning, NOTE_WORDS) });
+
+export const buildOverlayFeed = (coach: Database, today: string): OverlayFeed => {
+  const todays = useToday(coach, today);
+  const unused = notUsedYet(coach, today, new Set(todays.map((w) => w.word.toLowerCase())));
+  const avoid = recentFixes(coach, addDays(today, -(AVOID_DAYS - 1)), AVOID_LIMIT).map((f) => ({
+    main: `${clip(f.said, FIX_WORDS)} → ${clip(f.better, FIX_WORDS)}`,
+    note: f.days > 1 ? `${f.days} days` : "",
+  }));
+  const sections: OverlaySection[] = [
+    { title: "Use today", items: todays.map(wordItem) },
+    { title: "Not used yet", items: unused.map(wordItem) },
+    { title: "Avoid", items: avoid },
+  ];
+  return { version: 1, day: today, sections: sections.filter((s) => s.items.length > 0) };
+};
+
+export const serializeFeed = (feed: OverlayFeed): string => `${JSON.stringify(feed, null, 2)}\n`;
