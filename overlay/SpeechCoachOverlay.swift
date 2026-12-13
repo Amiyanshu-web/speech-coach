@@ -116,6 +116,8 @@ final class OverlayController {
   var lastState: FeedState?
   var timer: Timer?
   var observers: [NSObjectProtocol] = []
+  // What the person chose with the hotkey. panel.isVisible can stay true on a Space the panel has left.
+  var wantsVisible = false
 
   init(feedPath: String, hiddenPath: String) {
     self.feedPath = feedPath
@@ -126,11 +128,12 @@ final class OverlayController {
       backing: .buffered,
       defer: false
     )
+    // isFloatingPanel resets the level to floating, so it comes first.
+    panel.isFloatingPanel = true
     panel.level = .screenSaver
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     panel.ignoresMouseEvents = true
     panel.hidesOnDeactivate = false
-    panel.isFloatingPanel = true
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hasShadow = false
@@ -167,8 +170,23 @@ final class OverlayController {
     observers.append(NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.place() }
+      MainActor.assumeIsolated {
+        self?.place()
+        self?.rejoinActiveSpace()
+      }
     })
+    observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.rejoinActiveSpace() }
+    })
+  }
+
+  // macOS can drop the panel from a full-screen Space; ordering it front again puts it back on the
+  // Space the person is looking at. A hidden panel stays hidden.
+  func rejoinActiveSpace() {
+    guard wantsVisible else { return }
+    panel.orderFrontRegardless()
   }
 
   // Redraws only when the bytes or the local day changed; never changes visibility.
@@ -206,10 +224,11 @@ final class OverlayController {
     panel.setFrame(NSRect(origin: origin, size: NSSize(width: panelWidth, height: height)), display: true)
   }
 
-  // The flag file stores visibility across restarts; the toggle follows what is on screen.
+  // The flag file stores visibility across restarts; wantsVisible holds it while running.
   func toggleVisibility() {
     let files = FileManager.default
-    if panel.isVisible {
+    if wantsVisible {
+      wantsVisible = false
       if !files.createFile(atPath: hiddenPath, contents: Data()) {
         logLine("could not create hidden flag: " + hiddenPath)
       }
@@ -220,6 +239,7 @@ final class OverlayController {
       } catch {
         logLine("could not remove hidden flag: " + error.localizedDescription)
       }
+      wantsVisible = true
       panel.orderFrontRegardless()
     }
   }
@@ -229,6 +249,7 @@ final class OverlayController {
       logLine("starting hidden")
       return
     }
+    wantsVisible = true
     panel.orderFrontRegardless()
   }
 }

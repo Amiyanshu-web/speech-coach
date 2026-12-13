@@ -148,9 +148,40 @@ describe("SpeechCoachOverlay.swift", () => {
   test("only toggleVisibility and applyStartupVisibility change visibility (INV-7)", () => {
     const toggle = functionBody(swift, "toggleVisibility");
     const startup = functionBody(swift, "applyStartupVisibility");
-    expect(visibilityCalls(swift)).toHaveLength(3);
+    const rejoin = functionBody(swift, "rejoinActiveSpace");
+    expect(visibilityCalls(swift)).toHaveLength(4);
     expect(visibilityCalls(toggle).sort()).toEqual(["orderFrontRegardless(", "orderOut("]);
     expect(visibilityCalls(startup)).toEqual(["orderFrontRegardless("]);
+    expect(visibilityCalls(rejoin)).toEqual(["orderFrontRegardless("]);
+  });
+
+  test("the hotkey and start-up set wantsVisible, and the toggle reads it, not panel.isVisible (INV-7)", () => {
+    const toggle = functionBody(swift, "toggleVisibility");
+    const startup = functionBody(swift, "applyStartupVisibility");
+    expect(toggle).toContain("wantsVisible");
+    expect(toggle).not.toContain("isVisible");
+    expect(toggle).toMatch(/wantsVisible = false/);
+    expect(toggle).toMatch(/wantsVisible = true/);
+    expect(startup).toMatch(/wantsVisible = true/);
+  });
+
+  test("a Space change re-attaches the panel only when it should be visible (INV-7)", () => {
+    const rejoin = functionBody(swift, "rejoinActiveSpace");
+    const guardAt = rejoin.indexOf("guard wantsVisible");
+    expect(guardAt).toBeGreaterThanOrEqual(0);
+    expect(rejoin.indexOf("orderFrontRegardless(")).toBeGreaterThan(guardAt);
+    expect(rejoin).not.toContain("wantsVisible =");
+    expect(swift).toMatch(
+      /NSWorkspace\.shared\.notificationCenter\.addObserver\(\s*forName: NSWorkspace\.activeSpaceDidChangeNotification[\s\S]*?rejoinActiveSpace\(\)/,
+    );
+    expect(swift).toMatch(/forName: NSWorkspace\.didWakeNotification[\s\S]*?rejoinActiveSpace\(\)[\s\S]*?\}\)/);
+  });
+
+  test("the screen-saver level is set after isFloatingPanel, which would reset it to floating", () => {
+    const floating = swift.indexOf("isFloatingPanel = true");
+    const level = swift.indexOf("level = .screenSaver");
+    expect(floating).toBeGreaterThanOrEqual(0);
+    expect(level).toBeGreaterThan(floating);
   });
 
   test("the hotkey toggles the flag file: create to hide, delete to show (INV-7)", () => {
